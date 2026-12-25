@@ -33,8 +33,9 @@ New sessions pick it up.
 it blocks every action it would have checked. That is on purpose: a guard that silently stops
 working is worse than none.
 
-Requires Linux or macOS, and Claude Code 2.1.295 or later. Older versions let actions through
-when a hook fails; `doctor` tells you.
+Requires Linux, and Claude Code 2.1.295 or later. Older versions let actions through when a hook
+fails; `doctor` tells you. macOS is experimental: the code builds for it but has not been run on a
+Mac yet.
 
 ## Commands
 

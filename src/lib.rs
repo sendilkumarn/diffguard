@@ -5,7 +5,7 @@
 //! clock itself: anything it needs from disk arrives through [`Context`].
 
 #[cfg(not(unix))]
-compile_error!("diffguard supports Linux and macOS only");
+compile_error!("diffguard needs Linux or macOS");
 
 pub mod adapters;
 pub mod decide;
