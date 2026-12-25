@@ -53,3 +53,43 @@ jobs:
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
+
+  docker:
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: diffguard-*-unknown-linux-musl
+          merge-multiple: true
+          path: dist
+      - name: Extract Linux binaries
+        run: |
+          mkdir -p dist/linux-amd64 dist/linux-arm64
+          tar -xzf dist/diffguard-x86_64-unknown-linux-musl.tar.gz -C dist/linux-amd64 --strip-components=1 diffguard-x86_64-unknown-linux-musl/diffguard
+          tar -xzf dist/diffguard-aarch64-unknown-linux-musl.tar.gz -C dist/linux-arm64 --strip-components=1 diffguard-aarch64-unknown-linux-musl/diffguard
+      - uses: docker/setup-buildx-action@v4
+      - uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+      - id: meta
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+      - uses: docker/build-push-action@v7
+        with:
+          context: .
+          target: prebuilt
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}

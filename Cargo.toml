@@ -9,7 +9,7 @@ repository = "https://github.com/sendilkumarn/diffguard"
 readme = "README.md"
 keywords = ["claude", "agents", "security", "guardrails", "hooks"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = [".github"]
+exclude = [".github", "Dockerfile", ".dockerignore"]
 
 [lib]
 name = "diffguard"
