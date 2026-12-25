@@ -1,0 +1,142 @@
+# diffguard
+
+Catches common dangerous actions by coding agents before they run.
+
+It works out what a command would *do*, so `rm -rf ./data`, `find ./data -delete` and
+`bash -c "rm -rf ./data"` are all treated as the same thing: deleting `./data`.
+
+It runs entirely on your machine, sends nothing anywhere, and uses no AI model.
+
+**It is a seat belt, not a cage.** It catches mistakes. It will not stop an agent, or someone
+steering one, that is trying to get around it. See [what it can't do](#what-it-cant-do).
+
+## Try it without installing anything into Claude Code
+
+```bash
+cargo install --path .
+diffguard scan
+```
+
+`scan` reads your past Claude Code sessions and shows what it would have flagged. It only reads.
+
+## Turn it on
+
+```bash
+diffguard init      # connects to Claude Code, keeping a backup of your settings
+diffguard doctor    # checks that it really blocks
+```
+
+Use `init --dry-run` to see the change first, or `init --project` for one project only.
+New sessions pick it up.
+
+**Run `diffguard uninstall` before deleting the program.** If Claude Code can't start diffguard,
+it blocks every action it would have checked. That is on purpose: a guard that silently stops
+working is worse than none.
+
+Requires Linux or macOS, and Claude Code 2.1.295 or later. Older versions let actions through
+when a hook fails; `doctor` tells you.
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `diffguard scan` | Finds risky actions in past sessions |
+| `diffguard ports` | Shows open ports an agent is responsible for |
+| `diffguard explain '<command>'` | Shows what a command would do, without running it |
+| `diffguard init` / `uninstall` | Connects to or disconnects from Claude Code |
+| `diffguard doctor` | Checks the connection |
+| `diffguard log` | Shows what was asked about or blocked |
+
+## Modes
+
+| | Quiet | Balanced (default) | Strict |
+|---|---|---|---|
+| Deleting `/`, your home folder, the project, `.git` | block | block | block |
+| Deleting outside the project | ask | ask | block |
+| Destroying infrastructure or databases | ask | ask | block |
+| Force-pushing, or deleting remote branches | ask | ask | block |
+| Running downloaded code (`curl … \| sh`) | ask | ask | block |
+| Changing the agent's permissions or diffguard's own rules | ask | ask | block |
+| Public tunnels and firewall changes | ask | ask | block |
+| Reading secrets files such as `.env` | – | ask | block |
+| Opening a port to the network | – | ask | ask |
+| Discarding git work, recursive deletes in the project | – | ask | ask |
+| Publishing, `sudo`, commands that hide what they run | – | ask | ask |
+| Opening a port on this machine only | – | – | ask |
+| Writing outside the project | – | – | ask |
+| Running scripts, builds and tests | – | – | ask |
+
+"–" means diffguard says nothing and Claude Code's own permissions apply as usual. diffguard only
+ever adds restrictions; it never approves anything.
+
+When nobody is there to answer, as with `claude -p`, "ask" means the action is refused.
+
+Strict mode asks often. List programs you trust to make it usable.
+
+## Rules
+
+Yours live in `~/.config/diffguard/rules.toml`:
+
+```toml
+mode = "balanced"
+
+# Programs that may run unseen code without being asked about in strict mode.
+trust = ["cargo", "npm"]
+
+# Change single rules: "silent", "ask" or "block".
+[rules]
+force_push = "block"
+opens_port = "ask"
+```
+
+A project can add a `.diffguard.toml` with the same `mode` and `[rules]`. It can only make things
+stricter, because it comes with the repository and the repository may not be yours.
+
+Rule names: `delete_critical`, `delete_outside`, `delete_project`, `delete_unclear`,
+`infra_destroy`, `database_destroy`, `force_push`, `git_discard`, `read_secret`, `remote_code`,
+`guard_tamper`, `publish`, `privileged`, `write_outside`, `opens_port`, `exposes_port`,
+`public_access`, `opaque`, `unseen_code`.
+
+A mistake in a rules file blocks everything until it is fixed, rather than being ignored.
+
+## Ports
+
+There are two ways to look, because neither is enough alone:
+
+- **Before:** `scan` and the live check recognize commands that open ports, such as
+  `python3 -m http.server`, `docker run -p`, `vite --host`, `ssh -R` and `ngrok`. They tell apart
+  ports only this machine can reach, ports the network can reach, and public tunnels.
+- **After:** `diffguard ports` lists what is listening right now and which of it came from an
+  agent. This also finds servers started inside scripts, and ones left running after the agent
+  finished.
+
+```text
+PORT   REACHABLE FROM    PROCESS                  OPENED BY
+5173   this machine      node (pid 41822)         an agent
+8000   the network       python3 (pid 41907)      an agent, no longer attached to it
+```
+
+`ports` covers TCP. It recognizes Claude Code only. It can't identify the owner of ports that
+belong to other users, or tell who started a container. On macOS it can't recognize servers that
+outlived their agent.
+
+## What it can't do
+
+- **See inside programs.** It reads shell scripts, but not what a Python file, a `Makefile` or a
+  test suite does. Only strict mode asks about those.
+- **Catch everything in a script.** Inside a script file, deletes whose target depends on the
+  script's arguments are not reported, since nearly every script would trigger that.
+- **Judge other tools.** It checks shell commands and file reads, writes and edits. MCP tools and
+  web requests made by the agent are not checked.
+- **Understand PowerShell.** It asks every time.
+- **Stop something determined.** A program can do anything its user can. For real protection, also
+  give agents limited credentials, use a sandbox, and keep backups they can't reach.
+
+## Privacy
+
+`~/.local/state/diffguard/decisions.jsonl` records what was asked about or blocked: the kind of
+effect and a short detail such as a path, never the whole command. Only your user can read it.
+
+## License
+
+Apache-2.0

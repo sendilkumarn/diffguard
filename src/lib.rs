@@ -1,0 +1,39 @@
+//! Judges what an agent's action would do, rather than how its text looks.
+//!
+//! `adapters` produce an [`Action`], `effects` works out what it would do, and
+//! [`decide`] applies the rules. That path never touches files, network or
+//! clock itself: anything it needs from disk arrives through [`Context`].
+
+#[cfg(not(unix))]
+compile_error!("diffguard supports Linux and macOS only");
+
+pub mod adapters;
+pub mod decide;
+pub mod effects;
+pub mod ports;
+pub mod rules;
+pub mod worktrees;
+
+pub use decide::{Decision, decide};
+pub use effects::{Context, Effect, Kind};
+pub use rules::{Mode, Rules, Verdict};
+
+/// Something an agent asked to do, independent of which agent asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Shell {
+        command: String,
+    },
+    WriteFile {
+        path: String,
+        /// The whole new content, when the action says what it is.
+        content: Option<String>,
+    },
+    ReadFile {
+        path: String,
+    },
+    /// Something we should judge but cannot read.
+    Unreadable {
+        what: String,
+    },
+}

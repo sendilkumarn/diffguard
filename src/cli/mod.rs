@@ -1,0 +1,194 @@
+//! The command line. Everything that touches files or the environment is here.
+
+mod check;
+mod log;
+mod ports;
+mod scan;
+mod setup;
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+use std::{env, fs, io};
+
+use clap::{Parser, Subcommand};
+use diffguard::decide::judge;
+use diffguard::effects::effects_of;
+use diffguard::{Action, Context, Mode, Rules, Verdict, worktrees};
+
+type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+#[derive(Parser)]
+#[command(version, about = "Catches common dangerous actions by coding agents")]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Look for risky actions in past Claude Code sessions. Changes nothing, sends nothing.
+    Scan {
+        /// Overrides the mode in your rules file
+        #[arg(long)]
+        mode: Option<Mode>,
+        /// Where the sessions are [default: ~/.claude/projects]
+        #[arg(long)]
+        path: Option<PathBuf>,
+        /// Examples to show for each kind of risk
+        #[arg(long, default_value_t = 3)]
+        examples: usize,
+    },
+    /// Show what a shell command would do and how each mode treats it. Doesn't run it.
+    Explain { command: String },
+    /// Show open ports that an agent is responsible for
+    Ports {
+        /// Include ports no agent opened
+        #[arg(long)]
+        all: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Connect to Claude Code, so risky actions are stopped before they run
+    Init {
+        /// Only for this project (writes .claude/settings.local.json)
+        #[arg(long)]
+        project: bool,
+        /// Mode to write if you have no rules file yet
+        #[arg(long, default_value = "balanced")]
+        mode: Mode,
+        /// Show what would change without changing it
+        #[arg(long)]
+        dry_run: bool,
+    },
+    /// Disconnect from Claude Code. Do this before deleting the program.
+    Uninstall {
+        /// Only for this project
+        #[arg(long)]
+        project: bool,
+    },
+    /// Check that the connection to Claude Code works
+    Doctor,
+    /// Show what was recently asked about or blocked
+    Log {
+        #[arg(short, long, default_value_t = 20)]
+        number: usize,
+    },
+    /// Judge one action, read as JSON from standard input. Claude Code runs this.
+    #[command(hide = true)]
+    Check,
+}
+
+pub fn run() -> ExitCode {
+    let result = match Cli::parse().command {
+        // Has its own error handling, because for it an error must block.
+        Command::Check => return check::run(),
+        Command::Scan { mode, path, examples } => scan::run(mode, path, examples),
+        Command::Explain { command } => explain(command),
+        Command::Ports { all, json } => ports::run(all, json),
+        Command::Init { project, mode, dry_run } => setup::init(project, mode, dry_run),
+        Command::Uninstall { project } => setup::uninstall(project),
+        Command::Doctor => match setup::doctor() {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(e) => Err(e),
+        },
+        Command::Log { number } => log::show(number),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        // `diffguard scan | head` closing early is not a failure.
+        Err(e)
+            if e.downcast_ref::<io::Error>()
+                .is_some_and(|e| e.kind() == io::ErrorKind::BrokenPipe) =>
+        {
+            ExitCode::SUCCESS
+        }
+        Err(e) => {
+            eprintln!("diffguard: {e}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn home() -> Result<String> {
+    let home = env::var("HOME").map_err(|_| "HOME is not set")?;
+    if !home.starts_with('/') {
+        return Err("HOME is not an absolute path".into());
+    }
+    Ok(home)
+}
+
+fn rules_path(home: &str) -> PathBuf {
+    Path::new(home).join(".config/diffguard/rules.toml")
+}
+
+/// The user's rules, tightened by the project's `.diffguard.toml` if given.
+fn load_rules(home: &str, project: Option<&str>) -> Result<Rules> {
+    let path = rules_path(home);
+    let mut rules = match read_if_exists(&path)? {
+        Some(text) => Rules::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        None => Rules::default(),
+    };
+    if let Some(project) = project {
+        let path = Path::new(project).join(".diffguard.toml");
+        if let Some(text) = read_if_exists(&path)? {
+            rules.tighten(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+        }
+    }
+    Ok(rules)
+}
+
+fn read_if_exists(path: &Path) -> Result<Option<String>> {
+    match fs::read_to_string(path) {
+        Ok(text) => Ok(Some(text)),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display()).into()),
+    }
+}
+
+/// A script's text, if it is an ordinary file of sensible size.
+fn read_script(path: &str) -> Option<String> {
+    const MAX: u64 = 256 * 1024;
+    // Checked first, because opening a pipe or device could hang.
+    let meta = fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > MAX {
+        return None;
+    }
+    fs::read_to_string(path).ok()
+}
+
+fn live_context(cwd: &str, project: &str, home: &str) -> Context<'static> {
+    let mut ctx = Context::new(cwd, project, home);
+    ctx.worktrees = worktrees::find(Path::new(project));
+    ctx.read_script = &read_script;
+    ctx
+}
+
+fn word(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Silent => "silent",
+        Verdict::Ask => "ask",
+        Verdict::Block => "block",
+    }
+}
+
+fn explain(command: String) -> Result<()> {
+    let home = home()?;
+    let cwd = env::current_dir()?.to_string_lossy().into_owned();
+    let effects = effects_of(&Action::Shell { command }, &live_context(&cwd, &cwd, &home));
+    if effects.is_empty() {
+        println!("Nothing risky recognized.");
+    }
+    for effect in &effects {
+        println!("- {}: {}", effect.kind.describe(), effect.detail);
+    }
+    println!();
+    for mode in Mode::ALL {
+        let decision = judge(&effects, &Rules::from_mode(mode));
+        println!("{:<10} {}", mode.name(), word(decision.verdict));
+    }
+    let yours = judge(&effects, &load_rules(&home, Some(&cwd))?);
+    println!("{:<10} {}", "your rules", word(yours.verdict));
+    Ok(())
+}

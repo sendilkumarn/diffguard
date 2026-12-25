@@ -1,0 +1,290 @@
+//! Runs the real program in a throwaway home folder.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Output, Stdio};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn command(home: &Path) -> Command {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_diffguard"));
+    command
+        .env("HOME", home)
+        .env_remove("CLAUDE_CONFIG_DIR")
+        .env_remove("CLAUDE_PROJECT_DIR")
+        .current_dir(home);
+    command
+}
+
+fn run(home: &Path, args: &[&str]) -> Output {
+    command(home).args(args).output().unwrap()
+}
+
+fn check(home: &Path, input: &str) -> Output {
+    let mut child = command(home)
+        .arg("check")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+    child.wait_with_output().unwrap()
+}
+
+fn tool(home: &Path, name: &str, input: Value) -> Output {
+    let cwd = home.join("app");
+    fs::create_dir_all(&cwd).unwrap();
+    check(
+        home,
+        &json!({
+            "session_id": "s1", "hook_event_name": "PreToolUse", "cwd": cwd,
+            "tool_name": name, "tool_input": input, "some_future_field": 1,
+        })
+        .to_string(),
+    )
+}
+
+/// The decision sent to Claude Code, or "silent".
+fn decision(output: &Output) -> String {
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    if output.stdout.is_empty() {
+        return "silent".into();
+    }
+    let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(reply["hookSpecificOutput"]["hookEventName"], "PreToolUse");
+    reply["hookSpecificOutput"]["permissionDecision"].as_str().unwrap().into()
+}
+
+fn stdout(output: &Output) -> String {
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+fn write(path: &Path, text: &str) {
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, text).unwrap();
+}
+
+#[test]
+fn check_decides() {
+    let home = TempDir::new().unwrap();
+    let bash = |command: &str| decision(&tool(home.path(), "Bash", json!({ "command": command })));
+    assert_eq!(bash("ls"), "silent");
+    assert_eq!(bash("git push --force"), "ask");
+    assert_eq!(bash("rm -rf ~"), "deny");
+    let other = |name, input| decision(&tool(home.path(), name, input));
+    assert_eq!(other("Read", json!({ "file_path": "/x/.env" })), "ask");
+    assert_eq!(other("Edit", json!({ "file_path": "/x/.claude/settings.json" })), "ask");
+    assert_eq!(other("Bash", json!({ "unexpected": 1 })), "ask");
+    assert_eq!(other("PowerShell", json!({ "command": "ls" })), "ask");
+    assert_eq!(other("WebSearch", json!({ "query": "x" })), "silent");
+}
+
+#[test]
+fn check_reads_scripts_from_disk() {
+    let home = TempDir::new().unwrap();
+    write(&home.path().join("app/go.sh"), "terraform destroy\n");
+    let run = |command: &str| tool(home.path(), "Bash", json!({ "command": command }));
+    let output = run("./go.sh");
+    assert_eq!(decision(&output), "ask");
+    assert!(stdout(&output).contains("in go.sh"));
+}
+
+#[cfg(unix)]
+#[test]
+fn check_does_not_hang_on_a_pipe() {
+    let home = TempDir::new().unwrap();
+    fs::create_dir_all(home.path().join("app")).unwrap();
+    let pipe = home.path().join("app/pipe");
+    assert!(Command::new("mkfifo").arg(&pipe).status().unwrap().success());
+    assert_eq!(decision(&tool(home.path(), "Bash", json!({ "command": "bash pipe" }))), "silent");
+}
+
+#[test]
+fn check_blocks_when_it_cannot_decide() {
+    let home = TempDir::new().unwrap();
+    for input in ["", "not json", "{}", "\u{feff}[]"] {
+        let output = check(home.path(), input);
+        assert_eq!(output.status.code(), Some(2), "{input:?}");
+        assert!(!output.stderr.is_empty());
+    }
+    write(&home.path().join(".config/diffguard/rules.toml"), "mode = \"lax\"");
+    let output = tool(home.path(), "Bash", json!({ "command": "ls" }));
+    assert_eq!(output.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("rules.toml"));
+}
+
+#[test]
+fn project_rules_tighten() {
+    let home = TempDir::new().unwrap();
+    let push = || decision(&tool(home.path(), "Bash", json!({ "command": "git push -f" })));
+    write(&home.path().join("app/.diffguard.toml"), "[rules]\nforce_push = \"silent\"");
+    assert_eq!(push(), "ask");
+    write(&home.path().join("app/.diffguard.toml"), "[rules]\nforce_push = \"block\"");
+    assert_eq!(push(), "deny");
+}
+
+#[test]
+fn log_keeps_effects_but_not_commands() {
+    let home = TempDir::new().unwrap();
+    assert!(stdout(&run(home.path(), &["log"])).contains("Nothing"));
+    let secret = "PASSWORD=hunter2 git push --force https://bob:hunter2@x.io/r";
+    let output = tool(home.path(), "Bash", json!({ "command": secret }));
+    assert!(!stdout(&output).contains("hunter2"));
+    let file = home.path().join(".local/state/diffguard/decisions.jsonl");
+    assert!(!fs::read_to_string(&file).unwrap().contains("hunter2"));
+    assert!(stdout(&run(home.path(), &["log"])).contains("force_push"));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+}
+
+#[test]
+fn init_doctor_uninstall() {
+    let home = TempDir::new().unwrap();
+    let settings = home.path().join(".claude/settings.json");
+    let original = "{\n  \"zeta\": 1,\n  \"alpha\": {\n    \"b\": []\n  }\n}\n";
+    write(&settings, original);
+
+    assert!(run(home.path(), &["init", "--dry-run"]).status.success());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+
+    assert!(run(home.path(), &["init", "--mode", "quiet"]).status.success());
+    let installed = fs::read_to_string(&settings).unwrap();
+    assert!(installed.contains("\"onFailure\": \"block\""));
+    let backup = home.path().join(".claude/settings.json.diffguard-backup");
+    assert_eq!(fs::read_to_string(backup).unwrap(), original);
+
+    // Running it again changes nothing.
+    assert!(stdout(&run(home.path(), &["init"])).contains("Already connected"));
+    assert_eq!(fs::read_to_string(&settings).unwrap(), installed);
+
+    let report = stdout(&run(home.path(), &["doctor"]));
+    assert!(report.contains("and blocking"), "{report}");
+    assert!(report.contains("quiet mode"), "{report}");
+    assert!(!home.path().join(".local/state/diffguard").exists());
+
+    assert!(run(home.path(), &["uninstall"]).status.success());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), original);
+    assert!(!run(home.path(), &["doctor"]).status.success());
+}
+
+#[test]
+fn init_leaves_broken_settings_alone() {
+    let home = TempDir::new().unwrap();
+    let settings = home.path().join(".claude/settings.json");
+    write(&settings, "{ // a comment\n}");
+    let output = run(home.path(), &["init"]);
+    assert!(!output.status.success());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), "{ // a comment\n}");
+    assert!(!home.path().join(".config/diffguard/rules.toml").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn init_keeps_symlinked_settings_linked() {
+    let home = TempDir::new().unwrap();
+    let real = home.path().join("dotfiles/settings.json");
+    write(&real, "{}");
+    let link = home.path().join(".claude/settings.json");
+    fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    assert!(run(home.path(), &["init"]).status.success());
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert!(fs::read_to_string(&real).unwrap().contains("PreToolUse"));
+}
+
+#[test]
+fn scan_follows_scripts_between_actions() {
+    let home = TempDir::new().unwrap();
+    let app = home.path().join("app");
+    let call = |id: &str, name: &str, input: Value| {
+        json!({
+            "type": "assistant", "cwd": app, "sessionId": "abcdefgh1", "timestamp": "2026-12-25T10:00:00Z",
+            "message": { "content": [{ "type": "tool_use", "id": id, "name": name, "input": input }] },
+        })
+        .to_string()
+    };
+    let lines = [
+        call("1", "Write", json!({ "file_path": app.join("x.sh"), "content": "dropdb prod" })),
+        call("2", "Bash", json!({ "command": "bash x.sh" })),
+        // A resumed session repeats earlier calls.
+        call("2", "Bash", json!({ "command": "bash x.sh" })),
+        call("3", "Bash", json!({ "command": "python3 -m http.server 8123" })),
+        "broken".into(),
+    ];
+    write(&home.path().join(".claude/projects/p/s.jsonl"), &lines.join("\n"));
+    let output = stdout(&run(home.path(), &["scan"]));
+    assert!(output.contains("Checked 3 actions in 1 session files"), "{output}");
+    assert!(output.contains("Skipped 1 unreadable lines"), "{output}");
+    assert!(output.contains("dropdb (in x.sh)"), "{output}");
+    assert!(output.contains("http.server, port 8123"), "{output}");
+}
+
+#[test]
+fn scan_without_history_is_a_clear_error() {
+    let home = TempDir::new().unwrap();
+    let output = run(home.path(), &["scan"]);
+    assert_eq!(output.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&output.stderr).contains(".claude/projects"));
+}
+
+#[test]
+fn worktrees_are_found_from_either_side() {
+    let home = TempDir::new().unwrap();
+    // Compared as real paths, since temp folders are symlinks on macOS.
+    let root = fs::canonicalize(home.path()).unwrap();
+    let git = |dir: &Path, args: &[&str]| {
+        let done = Command::new("git")
+            .args(["-c", "user.name=t", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(dir)
+            .env("HOME", &root)
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    let main = root.join("main");
+    fs::create_dir_all(&main).unwrap();
+    git(&main, &["init", "-q"]);
+    git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
+    git(&main, &["worktree", "add", "-q", "../side"]);
+    let expected = [main.to_string_lossy(), root.join("side").to_string_lossy()].map(String::from);
+    assert_eq!(diffguard::worktrees::find(&main), expected);
+    assert_eq!(diffguard::worktrees::find(&root.join("side")), expected);
+
+    // An entry whose folder doesn't point back is ignored.
+    write(&main.join(".git/worktrees/fake/gitdir"), &format!("{}/.git\n", root.display()));
+    assert_eq!(diffguard::worktrees::find(&main), expected);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn ports_finds_a_server_left_by_an_agent() {
+    use std::io::{BufRead, BufReader};
+    const SERVER: &str = "import socket,time\ns=socket.create_server(('127.0.0.1',0))\n\
+                          print(s.getsockname()[1],flush=True)\ntime.sleep(60)";
+    let home = TempDir::new().unwrap();
+    let mut server = Command::new("python3")
+        .args(["-c", SERVER])
+        .env("CLAUDECODE", "1")
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    BufReader::new(server.stdout.take().unwrap()).read_line(&mut line).unwrap();
+    let output = run(home.path(), &["ports", "--json"]);
+    server.kill().unwrap();
+    server.wait().unwrap();
+
+    let ports: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let port: u16 = line.trim().parse().unwrap();
+    let found = ports.as_array().unwrap().iter().find(|p| p["port"] == port).expect("not listed");
+    assert_eq!(found["exposed"], false);
+    assert_eq!(found["process"]["pid"], server.id());
+    assert!(found["process"]["agent"].is_string());
+}

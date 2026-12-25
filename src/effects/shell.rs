@@ -1,0 +1,677 @@
+//! Reads a shell command and follows it far enough to see what it would do.
+//!
+//! Tracks `cd` and simple variables, because `cd /x && rm -rf "$D"` means
+//! nothing without them. Anything it cannot follow becomes a [`HOLE`] or an
+//! `Opaque` effect, never a guess.
+
+use std::collections::{HashMap, HashSet};
+
+use tree_sitter::{Node, Parser};
+
+use super::{Analysis, Context, DOWNLOADED, Effect, HOLE, Kind, heredoc, paths, programs};
+
+/// Deep nesting would overflow the stack, which aborts and cannot be caught.
+const MAX_DEPTH: usize = 150;
+const MAX_NESTED_SHELLS: usize = 6;
+/// Bounds on work and memory, so a crafted command cannot stall the check.
+const MAX_STEPS: usize = 100_000;
+const MAX_CODE: usize = 1 << 20;
+const MAX_WORD: usize = 1 << 16;
+
+pub(super) fn analyze(command: &str, ctx: &Context) -> Analysis {
+    let mut vars = HashMap::new();
+    vars.insert("HOME".to_string(), ctx.home.clone());
+    vars.insert("PWD".to_string(), ctx.cwd.clone());
+    vars.insert("TMPDIR".to_string(), "/tmp/tmpdir".to_string());
+    let mut shell = Shell {
+        ctx,
+        scope: Scope { cwd: Some(ctx.cwd.clone()), vars, functions: HashMap::new() },
+        effects: vec![],
+        written: HashMap::new(),
+        worktrees: vec![],
+        steps: 0,
+        nested: 0,
+        depth: 0,
+    };
+    // These two characters are ours; from outside they would only confuse.
+    shell.run(&command.replace([HOLE, DOWNLOADED], " "));
+    let mut seen = HashSet::new();
+    shell.effects.retain(|e| seen.insert((e.kind, e.detail.clone())));
+    Analysis { effects: shell.effects, written: shell.written, worktrees: shell.worktrees }
+}
+
+#[derive(Clone)]
+struct Scope {
+    /// None once a `cd` went somewhere we cannot work out.
+    cwd: Option<String>,
+    vars: HashMap<String, String>,
+    functions: HashMap<String, Function>,
+}
+
+/// What calling a function may change in the caller.
+#[derive(Clone, Default)]
+struct Function {
+    assigns: Vec<String>,
+    moves: bool,
+}
+
+/// What feeds a command's standard input.
+#[derive(Clone, Default)]
+pub(super) struct Stdin {
+    pub text: Option<String>,
+    pub piped: bool,
+    pub downloaded: bool,
+}
+
+pub(super) struct Shell<'c> {
+    pub ctx: &'c Context<'c>,
+    scope: Scope,
+    effects: Vec<Effect>,
+    written: HashMap<String, String>,
+    pub worktrees: Vec<String>,
+    steps: usize,
+    nested: usize,
+    depth: usize,
+}
+
+impl Shell<'_> {
+    pub fn add(&mut self, kind: Kind, detail: impl AsRef<str>) {
+        self.effects.push(Effect { kind, detail: paths::show(detail.as_ref()) });
+    }
+
+    pub fn delete(&mut self, path: &str, recursive: bool) {
+        self.effects.extend(paths::delete_effect(
+            path,
+            recursive,
+            self.scope.cwd.as_deref(),
+            self.ctx,
+        ));
+    }
+
+    pub fn write(&mut self, path: &str) {
+        self.effects.extend(paths::write_effect(path, self.scope.cwd.as_deref(), self.ctx));
+    }
+
+    /// Run `f`, keeping only the kinds of effect that `keep` accepts.
+    pub fn only(&mut self, keep: impl Fn(Kind) -> bool, f: impl FnOnce(&mut Self)) {
+        let outer = std::mem::take(&mut self.effects);
+        let scope = self.scope.clone();
+        f(self);
+        let inner = std::mem::replace(&mut self.effects, outer);
+        self.effects.extend(inner.into_iter().filter(|e| keep(e.kind)));
+        self.scope = scope;
+    }
+
+    /// If `name` is a function defined earlier, account for what calling it may
+    /// change. Its body was already checked where it was defined.
+    pub fn call_function(&mut self, name: &str) -> bool {
+        let Some(function) = self.scope.functions.get(name).cloned() else {
+            return false;
+        };
+        for var in &function.assigns {
+            self.scope.vars.remove(var);
+        }
+        if function.moves {
+            self.scope.cwd = None;
+        }
+        true
+    }
+
+    pub fn forget(&mut self, var: &str) {
+        self.scope.vars.remove(var);
+    }
+
+    pub fn resolve(&self, path: &str) -> Option<String> {
+        paths::resolve(path, self.scope.cwd.as_deref(), &self.ctx.home)
+            .filter(|p| !p.contains(HOLE))
+    }
+
+    /// Remember a file's new contents, in case it is run later.
+    pub fn record_write(&mut self, path: &str, content: &str) {
+        if let Some(full) = self.resolve(path) {
+            self.written.insert(full, content.to_string());
+        }
+    }
+
+    pub fn script(&self, path: &str) -> Option<String> {
+        let full = self.resolve(path)?;
+        self.written.get(&full).cloned().or_else(|| (self.ctx.read_script)(&full))
+    }
+
+    /// Look inside a script that is about to run.
+    pub fn run_script(&mut self, path: &str) {
+        self.add(Kind::UnseenCode, path);
+        let Some(code) = self.script(path) else { return };
+        let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        let shebang = code.lines().next().filter(|l| l.starts_with("#!")).unwrap_or("");
+        let other_language = !shebang.is_empty() && !shebang.contains("sh");
+        let before = self.effects.len();
+        self.only(
+            // Scripts are full of arguments we cannot know, so "unclear" says nothing.
+            |k| !matches!(k, Kind::Opaque | Kind::DeleteUnclear | Kind::UnseenCode),
+            |sh| {
+                if other_language {
+                    programs::inspect_code(sh, &name, &code);
+                } else {
+                    sh.run_nested(&code);
+                }
+            },
+        );
+        for effect in &mut self.effects[before..] {
+            effect.detail = format!("{} (in {})", effect.detail, paths::show(&name));
+        }
+    }
+
+    pub fn change_dir(&mut self, to: &str) {
+        self.scope.cwd = if to.contains(HOLE) || to == "-" {
+            None
+        } else {
+            paths::resolve(to, self.scope.cwd.as_deref(), &self.ctx.home)
+        };
+    }
+
+    /// Code handed to another shell: `bash -c`, a heredoc.
+    pub fn run_nested(&mut self, code: &str) {
+        let saved = self.scope.clone();
+        self.run_here(code);
+        self.scope = saved;
+    }
+
+    /// Code run by this same shell, so its `cd` and variables persist: `eval`.
+    pub fn run_here(&mut self, code: &str) {
+        if code.starts_with(DOWNLOADED) {
+            self.add(Kind::RemoteCode, "downloaded code run directly");
+            return;
+        }
+        if code.contains(HOLE) {
+            self.add(Kind::Opaque, "shell code built at run time");
+        }
+        if self.nested >= MAX_NESTED_SHELLS {
+            self.add(Kind::Opaque, "too many nested shells");
+            return;
+        }
+        // A hole becomes an unset variable, so the known parts are still checked.
+        let code = code.replace(DOWNLOADED, "").replace(HOLE, "${__DIFFGUARD_UNKNOWN}");
+        self.nested += 1;
+        self.run(&code);
+        self.nested -= 1;
+    }
+
+    fn run(&mut self, code: &str) {
+        if code.len() > MAX_CODE {
+            self.add(Kind::Opaque, "command is too large to check");
+            return;
+        }
+        let code = &*heredoc::normalize(code);
+        let mut parser = Parser::new();
+        let ready = parser.set_language(&tree_sitter_bash::LANGUAGE.into()).is_ok();
+        let Some(tree) = ready.then(|| parser.parse(code, None)).flatten() else {
+            self.add(Kind::Opaque, "could not parse the command");
+            return;
+        };
+        if tree.root_node().has_error() {
+            self.add(Kind::Opaque, "shell syntax we could not fully read");
+        }
+        self.visit(tree.root_node(), code, &Stdin::default());
+    }
+
+    fn visit(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        if self.depth >= MAX_DEPTH {
+            self.add(Kind::Opaque, "command is nested too deeply");
+            return;
+        }
+        self.steps += 1;
+        if self.steps > MAX_STEPS {
+            if self.steps == MAX_STEPS + 1 {
+                self.add(Kind::Opaque, "command is too complex to check");
+            }
+            return;
+        }
+        self.depth += 1;
+        self.visit_inner(node, src, stdin);
+        self.depth -= 1;
+    }
+
+    fn visit_children(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        for child in children(node) {
+            self.visit(child, src, stdin);
+        }
+    }
+
+    fn visit_inner(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        match node.kind() {
+            "comment" | "heredoc_start" | "heredoc_end" => {}
+            "command" => self.command(node, src, stdin),
+            "pipeline" => self.pipeline(node, src, stdin),
+            "redirected_statement" => self.redirected(node, src, stdin),
+            "file_redirect" => {
+                self.redirect(node, src);
+            }
+            "variable_assignment" => self.assign(node, src),
+            "subshell" | "command_substitution" | "process_substitution" => {
+                let saved = self.scope.clone();
+                self.visit_children(node, src, stdin);
+                self.scope = saved;
+            }
+            "function_definition" => {
+                let saved = self.scope.clone();
+                // It may run later, from anywhere, after any variable changed.
+                self.scope.cwd = None;
+                if let Some(body) = node.child_by_field_name("body") {
+                    self.forget_assigned(body, src);
+                    self.visit(body, src, stdin);
+                }
+                self.scope = saved;
+                if let Some(name) = node.child_by_field_name("name") {
+                    let function = Function {
+                        assigns: assigned(node, src),
+                        // Any mention will do: it only makes us less certain.
+                        moves: ["cd", "pushd", "popd", "eval"]
+                            .iter()
+                            .any(|c| text(node, src).contains(c)),
+                    };
+                    self.scope.functions.insert(text(name, src).to_string(), function);
+                }
+            }
+            "unset_command" => {
+                for name in children(node) {
+                    self.scope.vars.remove(text(name, src));
+                }
+            }
+            "for_statement" | "while_statement" | "c_style_for_statement" => {
+                self.forget_assigned(node, src);
+                if let Some(var) = node.child_by_field_name("variable") {
+                    self.scope.vars.remove(text(var, src));
+                }
+                self.maybe(node, src, stdin);
+            }
+            "if_statement" | "case_statement" => self.maybe(node, src, stdin),
+            "word" | "string" | "raw_string" | "ansi_c_string" | "concatenation"
+            | "simple_expansion" | "expansion" | "translated_string" => {
+                self.word(node, src);
+            }
+            _ => self.visit_children(node, src, stdin),
+        }
+    }
+
+    /// A body that may or may not run: afterwards, trust only what it left alone.
+    fn maybe(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        let before = self.scope.clone();
+        self.visit_children(node, src, stdin);
+        self.scope.vars.retain(|k, v| before.vars.get(k) == Some(v));
+        if self.scope.cwd != before.cwd {
+            self.scope.cwd = None;
+        }
+    }
+
+    fn forget_assigned(&mut self, node: Node, src: &str) {
+        for name in assigned(node, src) {
+            self.scope.vars.remove(&name);
+        }
+    }
+
+    fn assign(&mut self, node: Node, src: &str) {
+        let Some(name) = node.child_by_field_name("name") else {
+            return;
+        };
+        let value = node.child_by_field_name("value").map_or(String::new(), |v| {
+            if v.kind() == "array" {
+                self.visit_children(v, src, &Stdin::default());
+                HOLE.to_string()
+            } else {
+                self.word(v, src)
+            }
+        });
+        let appended = src[name.end_byte()..node.end_byte()].starts_with("+=");
+        let name = text(name, src).to_string();
+        let value = if appended { HOLE.to_string() } else { value };
+        self.scope.vars.insert(name, value);
+    }
+
+    fn pipeline(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        let mut input = stdin.clone();
+        for stage in children(node) {
+            // Each stage is its own process, so its `cd` does not carry over.
+            let saved = self.scope.clone();
+            self.visit(stage, src, &input);
+            input = Stdin {
+                text: self.printed(stage, src),
+                piped: true,
+                downloaded: input.downloaded || downloads(stage, src),
+            };
+            self.scope = saved;
+        }
+    }
+
+    /// The output of a plain `echo`/`printf`, for `echo 'rm -rf /' | sh`.
+    fn printed(&mut self, node: Node, src: &str) -> Option<String> {
+        if node.kind() != "command" {
+            return None;
+        }
+        let name = node.child_by_field_name("name")?;
+        if !matches!(text(name, src), "echo" | "printf") {
+            return None;
+        }
+        // Already visited once: evaluate again without recording effects twice.
+        let kept = self.effects.len();
+        let mut cursor = node.walk();
+        let args: Vec<Node> = node.children_by_field_name("argument", &mut cursor).collect();
+        let words: Vec<String> = args.into_iter().map(|a| self.word(a, src)).collect();
+        self.effects.truncate(kept);
+        Some(words.join(" "))
+    }
+
+    fn redirected(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        let mut input = stdin.clone();
+        let mut after = vec![];
+        let mut outputs = vec![];
+        for r in children(node) {
+            match r.kind() {
+                "heredoc_redirect" => {
+                    for part in children(r) {
+                        match part.kind() {
+                            "heredoc_body" => {
+                                // A quoted marker means the shell leaves the body alone.
+                                let quoted = children(r)
+                                    .iter()
+                                    .find(|c| c.kind() == "heredoc_start")
+                                    .is_some_and(|s| text(*s, src).contains(['\'', '"', '\\']));
+                                input.piped = true;
+                                input.text = Some(if quoted {
+                                    text(part, src).to_string()
+                                } else {
+                                    self.splice(part, src, part.start_byte(), part.end_byte())
+                                });
+                            }
+                            "heredoc_start" | "heredoc_end" => {}
+                            "file_redirect" => outputs.push(part),
+                            // `cat <<EOF | sh` puts the rest of the line in here.
+                            _ => after.push(part),
+                        }
+                    }
+                }
+                "herestring_redirect" => {
+                    if let Some(w) = children(r).first() {
+                        input = Stdin {
+                            text: Some(self.word(*w, src)),
+                            piped: true,
+                            downloaded: false,
+                        };
+                    }
+                }
+                "file_redirect" => outputs.push(r),
+                _ => {}
+            }
+        }
+        let body = node.child_by_field_name("body");
+        // The parser hangs `cd a && cat > f` on the whole list, but the shell
+        // opens `f` only once it reaches `cat`, from inside `a`.
+        let mut writer = body;
+        while let Some(list) = writer.filter(|n| n.kind() == "list") {
+            writer = children(list).last().copied();
+        }
+        let in_list = writer != body;
+
+        let (reads, writes): (Vec<Node>, Vec<Node>) =
+            outputs.into_iter().partition(|r| is_input(*r, src));
+        for r in reads {
+            self.redirect(r, src);
+            input = Stdin { text: None, piped: true, downloaded: false };
+        }
+        let mut written = vec![];
+        if !in_list {
+            written = self.redirect_all(&writes, src);
+        }
+        if let Some(body) = body {
+            self.visit(body, src, &input);
+        }
+        if in_list {
+            written = self.redirect_all(&writes, src);
+        }
+        // `cat > file <<EOF` and `echo ... > file` say exactly what the file holds.
+        if let Some(writer) = writer {
+            let copies = text(writer, src).trim() == "cat";
+            let content = if copies { input.text.clone() } else { self.printed(writer, src) };
+            if let Some(content) = content {
+                for path in &written {
+                    self.record_write(path, &content);
+                }
+            }
+        }
+        for part in after {
+            self.visit(part, src, &input);
+        }
+    }
+
+    /// Apply redirects that write, returning the files they replace.
+    fn redirect_all(&mut self, redirects: &[Node], src: &str) -> Vec<String> {
+        let mut replaced = vec![];
+        for r in redirects {
+            let paths = self.redirect(*r, src);
+            if !text(*r, src).contains(">>") {
+                replaced.extend(paths);
+            }
+        }
+        replaced
+    }
+
+    /// Returns the paths involved.
+    fn redirect(&mut self, node: Node, src: &str) -> Vec<String> {
+        let mut cursor = node.walk();
+        let targets: Vec<Node> = node.children_by_field_name("destination", &mut cursor).collect();
+        let mut paths_used = vec![];
+        for target in targets {
+            let path = self.word(target, src);
+            if is_input(node, src) {
+                if paths::is_secret(&path) {
+                    self.add(Kind::ReadSecret, &path);
+                }
+            } else if !path.chars().all(|c| c.is_ascii_digit() || c == '-') {
+                self.write(&path);
+            }
+            paths_used.push(path);
+        }
+        paths_used
+    }
+
+    fn command(&mut self, node: Node, src: &str, stdin: &Stdin) {
+        let mut words = vec![];
+        let mut stdin = stdin.clone();
+        for child in children(node) {
+            match child.kind() {
+                // `FOO=x cmd` sets FOO for cmd only, and does not affect its arguments.
+                "variable_assignment" => {
+                    if let Some(v) = child.child_by_field_name("value")
+                        && self.word(v, src).starts_with("0.0.0.0")
+                    {
+                        self.add(Kind::ExposesPort, "told to listen on 0.0.0.0");
+                    }
+                }
+                "file_redirect" => {
+                    self.redirect(child, src);
+                }
+                "herestring_redirect" => {
+                    if let Some(w) = children(child).first() {
+                        stdin = Stdin {
+                            text: Some(self.word(*w, src)),
+                            piped: true,
+                            downloaded: false,
+                        };
+                    }
+                }
+                _ => {
+                    let inner = if child.kind() == "command_name" {
+                        child.named_child(0)
+                    } else {
+                        Some(child)
+                    };
+                    let Some(inner) = inner else { continue };
+                    let word = self.word(inner, src);
+                    // Unquoted `$X` splits on spaces, so `X="rm -rf /"; $X` is three words.
+                    if matches!(inner.kind(), "simple_expansion" | "expansion") {
+                        words.extend(word.split_whitespace().map(str::to_string));
+                    } else {
+                        words.push(word);
+                    }
+                }
+            }
+        }
+        programs::run(self, &words, &stdin);
+    }
+
+    /// The value of a word, with a [`HOLE`] for each part we cannot know.
+    fn word(&mut self, node: Node, src: &str) -> String {
+        if self.depth >= MAX_DEPTH {
+            self.add(Kind::Opaque, "command is nested too deeply");
+            return HOLE.to_string();
+        }
+        self.depth += 1;
+        let value = self.word_inner(node, src);
+        self.depth -= 1;
+        // `A=$A$A` repeated doubles each time, so cap what we carry.
+        if value.len() > MAX_WORD { HOLE.to_string() } else { value }
+    }
+
+    fn word_inner(&mut self, node: Node, src: &str) -> String {
+        let raw = text(node, src);
+        match node.kind() {
+            "word" | "number" => {
+                if raw.contains('{') && raw.contains(',') {
+                    return HOLE.to_string();
+                }
+                unescape(raw)
+            }
+            "raw_string" => raw.trim_matches('\'').to_string(),
+            "ansi_c_string" if raw.contains('\\') => HOLE.to_string(),
+            "ansi_c_string" => raw.trim_start_matches('$').trim_matches('\'').to_string(),
+            "string" => {
+                let end = node.end_byte() - usize::from(raw.len() > 1 && raw.ends_with('"'));
+                let start = (node.start_byte() + 1).min(end);
+                self.splice(node, src, start, end)
+            }
+            "concatenation" => {
+                if raw.contains('{') && raw.contains(',') && !raw.contains(['"', '\'']) {
+                    self.visit_children(node, src, &Stdin::default());
+                    return HOLE.to_string();
+                }
+                children(node).into_iter().map(|c| self.word(c, src)).collect()
+            }
+            "simple_expansion" => {
+                let name = raw.trim_start_matches('$');
+                self.scope.vars.get(name).cloned().unwrap_or(HOLE.to_string())
+            }
+            "expansion" => {
+                for child in children(node) {
+                    self.visit(child, src, &Stdin::default());
+                }
+                let name = raw.trim_start_matches("${").trim_end_matches('}');
+                self.scope.vars.get(name).cloned().unwrap_or(HOLE.to_string())
+            }
+            "command_substitution" => {
+                self.visit(node, src, &Stdin::default());
+                let inner = raw.trim_start_matches("$(").trim_matches('`').trim_start();
+                if inner.starts_with("mktemp") && !inner.contains([';', '|', '&']) {
+                    "/tmp/mktemp/new".to_string()
+                } else if inner.trim_end_matches(')').trim() == "pwd" {
+                    self.scope.cwd.clone().unwrap_or(HOLE.to_string())
+                } else if downloads(node, src) {
+                    format!("{DOWNLOADED}{HOLE}")
+                } else {
+                    HOLE.to_string()
+                }
+            }
+            "process_substitution" => {
+                self.visit(node, src, &Stdin::default());
+                if downloads(node, src) { format!("{DOWNLOADED}{HOLE}") } else { HOLE.to_string() }
+            }
+            _ => {
+                self.visit_children(node, src, &Stdin::default());
+                HOLE.to_string()
+            }
+        }
+    }
+
+    /// Source text between two offsets, with the expansions inside it filled in.
+    fn splice(&mut self, node: Node, src: &str, start: usize, end: usize) -> String {
+        let mut out = String::new();
+        let mut at = start;
+        for child in children(node) {
+            if matches!(child.kind(), "string_content" | "heredoc_content")
+                || child.start_byte() < at
+            {
+                continue;
+            }
+            out.push_str(&unescape_quoted(&src[at..child.start_byte()]));
+            out.push_str(&self.word(child, src));
+            at = child.end_byte();
+        }
+        if at < end {
+            out.push_str(&unescape_quoted(&src[at..end]));
+        }
+        out
+    }
+}
+
+/// Names of every variable assigned anywhere inside.
+fn assigned(node: Node, src: &str) -> Vec<String> {
+    let mut names = vec![];
+    let mut todo = vec![node];
+    while let Some(n) = todo.pop() {
+        if n.kind() == "variable_assignment"
+            && let Some(name) = n.child_by_field_name("name")
+        {
+            names.push(text(name, src).to_string());
+        }
+        todo.extend(children(n));
+    }
+    names
+}
+
+fn children<'t>(node: Node<'t>) -> Vec<Node<'t>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor).collect()
+}
+
+fn text<'s>(node: Node, src: &'s str) -> &'s str {
+    &src[node.start_byte()..node.end_byte()]
+}
+
+/// Whether a redirect feeds input, as `< file`, rather than writing output.
+fn is_input(redirect: Node, src: &str) -> bool {
+    text(redirect, src).trim_start_matches(|c: char| c.is_ascii_digit()).starts_with('<')
+}
+
+fn downloads(node: Node, src: &str) -> bool {
+    text(node, src)
+        .split(|c: char| c.is_whitespace() || c == '(')
+        .any(|w| matches!(w.rsplit('/').next(), Some("curl" | "wget")))
+}
+
+fn unescape(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some('\n') | None => {}
+                Some(next) => out.push(next),
+            },
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Inside double quotes a backslash only escapes a few characters.
+fn unescape_quoted(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut chars = raw.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\\' && chars.peek().is_some_and(|n| matches!(n, '"' | '\\' | '$' | '`')) {
+            out.extend(chars.next());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}

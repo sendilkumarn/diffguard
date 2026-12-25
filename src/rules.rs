@@ -1,0 +1,136 @@
+//! Modes, and overrides on top of them.
+
+use std::collections::BTreeMap;
+
+use clap::ValueEnum;
+use serde::{Deserialize, Serialize};
+
+use crate::effects::{Effect, Kind};
+
+/// Ordered so that the strictest verdict is the maximum.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Verdict {
+    /// No objection. Deliberately not "allow": the agent's own permission
+    /// prompts must still apply.
+    Silent,
+    Ask,
+    Block,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize, ValueEnum)]
+#[serde(rename_all = "lowercase")]
+pub enum Mode {
+    /// Interrupt only for actions that are clearly destructive.
+    Quiet,
+    /// Also ask about lost work, secrets, exposed ports, and hidden commands.
+    #[default]
+    Balanced,
+    /// Also ask about any code we cannot see inside. For work near production.
+    Strict,
+}
+
+impl Mode {
+    pub const ALL: [Mode; 3] = [Mode::Quiet, Mode::Balanced, Mode::Strict];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Mode::Quiet => "quiet",
+            Mode::Balanced => "balanced",
+            Mode::Strict => "strict",
+        }
+    }
+
+    pub fn verdict(self, kind: Kind) -> Verdict {
+        use Verdict::{Ask, Block, Silent};
+        let [quiet, balanced, strict] = match kind {
+            Kind::DeleteCritical => [Block, Block, Block],
+            Kind::DeleteOutside
+            | Kind::InfraDestroy
+            | Kind::DatabaseDestroy
+            | Kind::ForcePush
+            | Kind::RemoteCode
+            | Kind::GuardTamper
+            | Kind::PublicAccess => [Ask, Ask, Block],
+            Kind::ReadSecret => [Silent, Ask, Block],
+            Kind::DeleteProject
+            | Kind::DeleteUnclear
+            | Kind::GitDiscard
+            | Kind::Publish
+            | Kind::Privileged
+            | Kind::ExposesPort
+            | Kind::Opaque => [Silent, Ask, Ask],
+            Kind::OpensPort | Kind::WriteOutside | Kind::UnseenCode => [Silent, Silent, Ask],
+        };
+        match self {
+            Mode::Quiet => quiet,
+            Mode::Balanced => balanced,
+            Mode::Strict => strict,
+        }
+    }
+}
+
+/// One rules file, as written.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesFile {
+    pub mode: Option<Mode>,
+    /// Per-effect overrides, e.g. `force_push = "block"`.
+    #[serde(default)]
+    pub rules: BTreeMap<Kind, Verdict>,
+    /// Programs that may run code we cannot see without being asked about.
+    #[serde(default)]
+    pub trust: Vec<String>,
+}
+
+/// The user's rules, tightened by the project's if it has any.
+#[derive(Debug, Clone, Default)]
+pub struct Rules {
+    user: RulesFile,
+    project: Option<RulesFile>,
+}
+
+impl Rules {
+    pub fn from_mode(mode: Mode) -> Self {
+        Rules { user: RulesFile { mode: Some(mode), ..Default::default() }, project: None }
+    }
+
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let user = toml::from_str(text).map_err(|e| e.to_string())?;
+        Ok(Rules { user, project: None })
+    }
+
+    /// Add a project's rules. They come with the repository, so they are not
+    /// trusted to relax anything: the stricter of the two always wins.
+    pub fn tighten(&mut self, text: &str) -> Result<(), String> {
+        let project: RulesFile = toml::from_str(text).map_err(|e| e.to_string())?;
+        if !project.trust.is_empty() {
+            return Err("`trust` only works in your own rules file, not a project's".into());
+        }
+        self.project = Some(project);
+        Ok(())
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.user.mode.unwrap_or_default()
+    }
+
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.user.mode = Some(mode);
+    }
+
+    pub fn verdict(&self, effect: &Effect) -> Verdict {
+        let kind = effect.kind;
+        let project = self
+            .project
+            .as_ref()
+            .and_then(|p| p.rules.get(&kind).copied().or_else(|| p.mode.map(|m| m.verdict(kind))));
+        let trusted = kind == Kind::UnseenCode && self.user.trust.contains(&effect.detail);
+        let user = if trusted {
+            Verdict::Silent
+        } else {
+            self.user.rules.get(&kind).copied().unwrap_or_else(|| self.mode().verdict(kind))
+        };
+        user.max(project.unwrap_or(Verdict::Silent))
+    }
+}

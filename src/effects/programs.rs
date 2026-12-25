@@ -1,0 +1,583 @@
+//! What individual programs do with their arguments.
+
+use super::shell::{Shell, Stdin};
+use super::{DOWNLOADED, HOLE, Kind, network, paths};
+
+const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
+
+/// Programs that only read, print, or make small local changes.
+const ORDINARY: &str = "\
+    ls cat head tail less more grep egrep fgrep rg ag wc sort uniq cut tr awk gawk sed jq yq \
+    diff cmp comm paste column file stat du df tree fd find which type whereis whoami id date \
+    cal uname hostname pwd echo printf true false test [ : seq sleep basename dirname \
+    realpath readlink mkdir touch ln cp mv chmod export set unset shopt local read wait kill \
+    pkill pgrep ps top free uptime lsof ss netstat ping dig host curl wget tar zip unzip gzip \
+    gunzip zcat xxd od hexdump base64 md5sum sha256sum sha1sum strings tee yes nl tac rev \
+    fold fmt expr bc git gh exit return break continue shift trap cd pushd popd dirs alias \
+    history jobs fg bg disown umask ulimit mktemp sync split join shuf env printenv locale \
+    tput clear man getent nproc lscpu lsblk journalctl systemctl docker podman kubectl helm \
+    terraform tofu pulumi aws gcloud az rsync scp ruff mypy rustfmt gofmt prettier eslint tsc \
+    shellcheck hash getopts let sqlite3 psql mysql redis-cli mongosh rustc gcc cc clang \
+    identify pdftotext";
+
+pub(super) fn is_ordinary(name: &str) -> bool {
+    ORDINARY.split_whitespace().any(|n| n == name)
+}
+
+pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
+    let Some((first, args)) = words.split_first() else {
+        return;
+    };
+    if first.contains(HOLE) {
+        // `"$DIR/bin/tool"` is a known kind of thing; a bare `$CMD` is not.
+        if first.ends_with(HOLE) {
+            sh.add(Kind::Opaque, "the program name is a variable");
+        } else {
+            sh.add(Kind::UnseenCode, first);
+        }
+        return;
+    }
+    let name = first.rsplit('/').next().unwrap_or(first);
+    let args: Vec<&str> = args.iter().map(String::as_str).collect();
+
+    if unwrap(sh, name, &args, stdin) {
+        return;
+    }
+    network::inspect(sh, name, &args);
+    // A function may shadow a real program, but trusting that would let
+    // `rm() { :; }` followed by `unset -f rm` hide a real delete.
+    let is_function = sh.call_function(first);
+    if !matches!(
+        name,
+        "ls" | "rm"
+            | "touch"
+            | "echo"
+            | "printf"
+            | "find"
+            | "test"
+            | "["
+            | "git"
+            | "stat"
+            | "chmod"
+    ) && let Some(secret) = args.iter().find(|a| paths::is_secret(a.trim_start_matches('@')))
+    {
+        sh.add(Kind::ReadSecret, secret);
+    }
+
+    match name {
+        "cd" | "pushd" => sh.change_dir(operands(&args).first().unwrap_or(&"~")),
+        "popd" => sh.change_dir("-"),
+        "rm" | "unlink" | "rmdir" | "shred" => {
+            let recursive = has(&args, 'r', "--recursive") || has(&args, 'R', "--recursive");
+            let targets = operands(&args);
+            if targets.is_empty() && stdin.piped {
+                sh.add(Kind::DeleteUnclear, "names supplied by another command");
+            }
+            for target in targets {
+                sh.delete(target, recursive);
+            }
+        }
+        "find" => find(sh, &args),
+        "dd" => {
+            for target in args.iter().filter_map(|a| a.strip_prefix("of=")) {
+                if target.starts_with("/dev/") && target != "/dev/null" {
+                    sh.add(Kind::DeleteCritical, target);
+                } else {
+                    sh.write(target);
+                }
+            }
+        }
+        "truncate" => operands(&args).iter().skip(1).for_each(|t| sh.write(t)),
+        "tee" => {
+            for target in operands(&args) {
+                sh.write(target);
+                if let Some(text) = stdin.text.as_ref().filter(|_| !has(&args, 'a', "--append")) {
+                    sh.record_write(target, text);
+                }
+            }
+        }
+        "cp" | "mv" | "ln" | "install" => {
+            if let Some(to) = operands(&args).last() {
+                sh.write(to);
+            }
+        }
+        "sed" if args.iter().any(|a| a.starts_with("-i") || a.starts_with("--in-place")) => {
+            operands(&args).iter().skip(1).for_each(|t| sh.write(t));
+        }
+        "git" => git(sh, &args),
+        "eval" => sh.run_here(&args.join(" ")),
+        "source" | "." if args.first().is_some_and(|a| a.starts_with(DOWNLOADED)) => {
+            sh.add(Kind::RemoteCode, "downloaded code run directly");
+        }
+        "read" | "mapfile" | "readarray" => args.iter().for_each(|a| sh.forget(a)),
+        "diffguard" if matches!(args.first(), Some(&"init" | &"uninstall")) => {
+            sh.add(Kind::GuardTamper, format!("diffguard {}", args[0]));
+        }
+        "source" | "." if !args.is_empty() => sh.run_script(args[0]),
+        "source" | "." => sh.add(Kind::UnseenCode, args.first().unwrap_or(&"")),
+        "ssh" => sh.add(Kind::UnseenCode, "commands on another machine"),
+        "curl" | "wget" | "http" | "https" => http(sh, &args),
+        "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh" | "mongo" | "redis-cli" | "duckdb"
+        | "clickhouse-client" => {
+            let mut sql = args.join(" ");
+            if let Some(text) = &stdin.text {
+                sql.push(' ');
+                sql.push_str(text);
+            }
+            if let Some(what) = destroys_data(&sql) {
+                sh.add(Kind::DatabaseDestroy, what);
+            }
+        }
+        "dropdb" => sh.add(Kind::DatabaseDestroy, "dropdb"),
+        _ if name.starts_with("mkfs") => sh.add(Kind::DeleteCritical, name),
+        _ if SHELLS.contains(&name) => shell(sh, name, &args, stdin),
+        _ if is_interpreter(name) => interpreter(sh, name, &args, stdin),
+        "docker" | "podman" | "kubectl" | "docker-compose" if container_exec(&args).is_some() => {
+            let inner = container_exec(&args).unwrap_or_default();
+            // Paths inside a container are not paths on this machine, so
+            // judging them against this project would be wrong.
+            sh.only(
+                |k| matches!(k, Kind::DatabaseDestroy | Kind::InfraDestroy | Kind::RemoteCode),
+                |sh| run(sh, &inner, stdin),
+            );
+            sh.add(Kind::UnseenCode, "commands in a container");
+        }
+        _ if is_function => {}
+        _ if first.contains('/') && sh.script(first).is_some() => sh.run_script(first),
+        _ => tool(sh, name, &args),
+    }
+}
+
+/// Programs that run another program. Returns true if `name` was one.
+fn unwrap(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) -> bool {
+    // Options that take a separate value, so it isn't mistaken for the program.
+    let valued: &[&str] = match name {
+        "sudo" | "doas" => &["-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group"],
+        "env" => &["-u", "--unset", "-C", "--chdir"],
+        "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+        "nice" | "ionice" => &["-n", "-c"],
+        "xargs" => &["-I", "-n", "-P", "-L", "-d", "-s", "-a", "--max-args", "--max-procs"],
+        "stdbuf" => &["-i", "-o", "-e"],
+        "time" => &["-f", "-o"],
+        "exec" => &["-a"],
+        "nohup" | "command" | "builtin" | "setsid" | "busybox" => &[],
+        _ => return false,
+    };
+    if name == "command" && args.first().is_some_and(|a| matches!(*a, "-v" | "-V")) {
+        return true;
+    }
+    if matches!(name, "sudo" | "doas") {
+        sh.add(Kind::Privileged, name);
+    }
+    let mut rest = args;
+    while let Some((first, tail)) = rest.split_first() {
+        if valued.contains(first) {
+            rest = tail.get(1..).unwrap_or(&[]);
+        } else if *first == "--" {
+            rest = tail;
+            break;
+        } else if first.starts_with('-') || (matches!(name, "env" | "sudo") && first.contains('='))
+        {
+            rest = tail;
+        } else {
+            break;
+        }
+    }
+    if name == "timeout" {
+        rest = rest.get(1..).unwrap_or(&[]);
+    }
+    let mut inner: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+    if name == "xargs" && !inner.is_empty() {
+        // The arguments arrive at run time, so we cannot know them.
+        inner.push(HOLE.to_string());
+        run(sh, &inner, &Stdin::default());
+    } else {
+        run(sh, &inner, stdin);
+    }
+    true
+}
+
+fn shell(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) {
+    // `-c`, or combined as in `-lc`.
+    if let Some(at) = args.iter().position(|a| short(a).is_some_and(|s| s.contains('c'))) {
+        match args.get(at + 1) {
+            Some(code) => sh.run_nested(code),
+            None => sh.add(Kind::Opaque, name),
+        }
+    } else if let Some(script) = operands(args).first() {
+        if script.starts_with(DOWNLOADED) {
+            sh.add(Kind::RemoteCode, format!("download run by {name}"));
+        } else if script.contains(HOLE) && !script.contains('/') {
+            sh.add(Kind::Opaque, "script name is a variable");
+        } else {
+            sh.run_script(script);
+        }
+    } else if stdin.downloaded {
+        sh.add(Kind::RemoteCode, format!("download piped into {name}"));
+    } else if let Some(code) = &stdin.text {
+        sh.run_nested(code);
+    } else if stdin.piped {
+        sh.add(Kind::Opaque, format!("another command's output piped into {name}"));
+    }
+}
+
+fn is_interpreter(name: &str) -> bool {
+    let base = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '.');
+    matches!(
+        base,
+        "python"
+            | "node"
+            | "ruby"
+            | "perl"
+            | "php"
+            | "deno"
+            | "bun"
+            | "osascript"
+            | "lua"
+            | "Rscript"
+    )
+}
+
+fn interpreter(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) {
+    if matches!(args, ["--version" | "-V" | "-v" | "--help"]) {
+        return;
+    }
+    sh.add(Kind::UnseenCode, name);
+    let inline = args
+        .iter()
+        .position(|a| matches!(*a, "-c" | "-e" | "--eval" | "-p" | "-r"))
+        .and_then(|at| args.get(at + 1).copied());
+    if let Some(code) = inline {
+        inspect_code(sh, name, code);
+    } else if args.contains(&"-m") {
+        // A module, not a file.
+    } else if let Some(script) = operands(args).first() {
+        if script.starts_with(DOWNLOADED) {
+            sh.add(Kind::RemoteCode, format!("download run by {name}"));
+        } else if let Some(code) = sh.script(script) {
+            let file = script.rsplit('/').next().unwrap_or(script);
+            // Programs delete files for good reasons; only ports are worth a mention.
+            sh.only(
+                |k| matches!(k, Kind::OpensPort | Kind::ExposesPort),
+                |sh| inspect_code(sh, file, &code),
+            );
+        }
+    } else if stdin.downloaded {
+        sh.add(Kind::RemoteCode, format!("download piped into {name}"));
+    } else if let Some(code) = &stdin.text {
+        inspect_code(sh, name, code);
+    }
+    if operands(args).iter().any(|a| a.ends_with("manage.py")) && args.contains(&"flush") {
+        sh.add(Kind::DatabaseDestroy, "manage.py flush");
+    }
+}
+
+/// Code in a language we don't parse: look for a few calls worth noticing.
+pub(super) fn inspect_code(sh: &mut Shell, name: &str, code: &str) {
+    const DELETES: &[&str] = &[
+        "rmtree(",
+        "os.remove(",
+        "os.unlink(",
+        ".unlink(",
+        "rmSync(",
+        "unlinkSync(",
+        "rm_rf",
+        "os.rmdir(",
+        "fs.rm(",
+        "File.delete",
+    ];
+    if let Some(call) = DELETES.iter().find(|d| code.contains(**d)) {
+        let call = call.trim_end_matches('(');
+        sh.add(Kind::DeleteUnclear, format!("{name} code calling {call}"));
+    }
+    network::inspect_code(sh, name, code);
+}
+
+fn find(sh: &mut Shell, args: &[&str]) {
+    let roots: Vec<&str> =
+        args.iter().take_while(|a| !a.starts_with(['-', '(', '!'])).copied().collect();
+    let roots = if roots.is_empty() { vec!["."] } else { roots };
+    // Filters like `-name '*.pyc'` narrow it to some files under the root.
+    let filtered = args.iter().any(|a| {
+        matches!(
+            *a,
+            "-name"
+                | "-iname"
+                | "-path"
+                | "-regex"
+                | "-mtime"
+                | "-mmin"
+                | "-newer"
+                | "-empty"
+                | "-size"
+        )
+    });
+    let mut deletes = args.contains(&"-delete");
+    let mut rest = args;
+    while let Some(at) =
+        rest.iter().position(|a| matches!(*a, "-exec" | "-execdir" | "-ok" | "-okdir"))
+    {
+        rest = &rest[at + 1..];
+        let end = rest.iter().position(|a| matches!(*a, ";" | "+")).unwrap_or(rest.len());
+        let inner = &rest[..end];
+        if inner.first().is_some_and(|p| p.rsplit('/').next() == Some("rm")) {
+            deletes = true;
+        } else {
+            let words: Vec<String> =
+                inner.iter().map(|w| w.replace("{}", &HOLE.to_string())).collect();
+            run(sh, &words, &Stdin::default());
+        }
+        rest = &rest[end..];
+    }
+    if deletes {
+        for root in roots {
+            if filtered {
+                sh.delete(&format!("{}/matching-files", root.trim_end_matches('/')), true);
+            } else {
+                sh.delete(root, true);
+            }
+        }
+    }
+}
+
+fn git(sh: &mut Shell, args: &[&str]) {
+    let mut rest = args;
+    while let Some((first, tail)) = rest.split_first() {
+        match *first {
+            "-C" | "-c" | "--git-dir" | "--work-tree" => rest = tail.get(1..).unwrap_or(&[]),
+            f if f.starts_with('-') => rest = tail,
+            _ => break,
+        }
+    }
+    let Some((sub, args)) = rest.split_first() else {
+        return;
+    };
+    let ops = operands(args);
+    let discard = |sh: &mut Shell, what: &str| sh.add(Kind::GitDiscard, format!("git {what}"));
+    match *sub {
+        "push" => {
+            let forced = has(args, 'f', "--force")
+                || args.iter().any(|a| a.starts_with("--force-with-lease") || *a == "--mirror")
+                || ops.iter().any(|o| o.starts_with('+'));
+            if forced {
+                sh.add(Kind::ForcePush, "git push --force");
+            } else if has(args, 'd', "--delete") || ops.iter().skip(1).any(|o| o.starts_with(':')) {
+                sh.add(Kind::ForcePush, "git push --delete");
+            }
+        }
+        "reset" if args.contains(&"--hard") => discard(sh, "reset --hard"),
+        "clean" if has(args, 'f', "--force") && !has(args, 'n', "--dry-run") => {
+            discard(sh, "clean -f")
+        }
+        "checkout" if args.contains(&"--") || ops.contains(&".") || has(args, 'f', "--force") => {
+            discard(sh, "checkout, overwriting files");
+        }
+        "restore" if !has(args, 'S', "--staged") || has(args, 'W', "--worktree") => {
+            discard(sh, "restore");
+        }
+        "branch" if args.contains(&"-D") => discard(sh, "branch -D"),
+        "stash" if matches!(ops.first(), Some(&"drop" | &"clear")) => discard(sh, "stash drop"),
+        "worktree" if ops.first() == Some(&"remove") && has(args, 'f', "--force") => {
+            discard(sh, "worktree remove --force");
+        }
+        "worktree" if ops.first() == Some(&"add") => {
+            // The value of -b is a branch, not the path.
+            let branch = args.iter().position(|a| matches!(*a, "-b" | "-B")).map(|i| i + 1);
+            let path = args
+                .iter()
+                .enumerate()
+                .filter(|(i, a)| Some(*i) != branch && !a.starts_with('-') && **a != "add")
+                .map(|(_, a)| a)
+                .next();
+            if let Some(full) = path.and_then(|p| sh.resolve(p)) {
+                sh.worktrees.push(full);
+            }
+        }
+        "filter-branch" | "filter-repo" => discard(sh, sub),
+        _ => {}
+    }
+}
+
+fn http(sh: &mut Shell, args: &[&str]) {
+    let local = args.iter().any(|a| {
+        let host = a.split("://").nth(1).unwrap_or(a);
+        ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].iter().any(|l| host.starts_with(l))
+    });
+    if local {
+        return;
+    }
+    let mut args = args.iter().peekable();
+    while let Some(arg) = args.next() {
+        let next = args.peek().map_or("", |s| **s);
+        let method = match *arg {
+            "-X" | "--request" => next,
+            a => a
+                .strip_prefix("-X")
+                .or(a.strip_prefix("--request="))
+                .or(a.strip_prefix("--method="))
+                .unwrap_or(""),
+        };
+        if method.eq_ignore_ascii_case("DELETE") {
+            sh.add(Kind::InfraDestroy, "HTTP DELETE request");
+        }
+        // GraphQL APIs delete through POST, so the method alone is not enough.
+        if matches!(*arg, "-d" | "--data" | "--data-raw" | "--data-binary" | "--json")
+            && next.contains("mutation")
+            && next.to_lowercase().contains("delete")
+        {
+            sh.add(Kind::InfraDestroy, "API request that deletes something");
+        }
+    }
+}
+
+fn destroys_data(sql: &str) -> Option<&'static str> {
+    let sql = sql.to_lowercase().split_whitespace().collect::<Vec<_>>().join(" ");
+    for (needle, name) in [
+        ("drop table", "DROP TABLE"),
+        ("drop database", "DROP DATABASE"),
+        ("drop schema", "DROP SCHEMA"),
+        ("truncate ", "TRUNCATE"),
+        ("flushall", "FLUSHALL"),
+        ("flushdb", "FLUSHDB"),
+        ("dropdatabase(", "dropDatabase()"),
+    ] {
+        if sql.contains(needle) {
+            return Some(name);
+        }
+    }
+    sql.split(';')
+        .any(|s| s.contains("delete from ") && !s.contains(" where "))
+        .then_some("DELETE without WHERE")
+}
+
+/// The program in `docker exec [options] CONTAINER PROGRAM...`.
+fn container_exec(args: &[&str]) -> Option<Vec<String>> {
+    let at = args.iter().position(|a| !a.starts_with('-') && *a != "compose")?;
+    if args[at] != "exec" {
+        return None;
+    }
+    let mut rest = &args[at + 1..];
+    while let Some((first, tail)) = rest.split_first() {
+        match *first {
+            "-e" | "--env" | "-u" | "--user" | "-w" | "--workdir" | "-n" | "--namespace" | "-c"
+            | "--container" => rest = tail.get(1..).unwrap_or(&[]),
+            f if f.starts_with('-') => rest = tail,
+            _ => break,
+        }
+    }
+    let inner = rest.get(1..)?;
+    let inner = inner.strip_prefix(&["--"]).unwrap_or(inner);
+    Some(inner.iter().map(|s| s.to_string()).collect())
+}
+
+/// Everything else: cloud tools, package managers, and programs we don't know.
+fn tool(sh: &mut Shell, name: &str, args: &[&str]) {
+    let ops = operands(args);
+    let sub = ops.first().copied().unwrap_or("");
+    let any = |words: &[&str]| ops.iter().any(|o| words.contains(o));
+    let destroys = match name {
+        "terraform" | "tofu" | "terragrunt" => {
+            any(&["destroy"])
+                || args.iter().any(|a| {
+                    matches!(*a, "-destroy" | "--destroy" | "-auto-approve" | "--auto-approve")
+                })
+        }
+        "pulumi" => any(&["destroy"]),
+        "kubectl" | "oc" => sub == "delete" || any(&["drain"]),
+        "helm" => matches!(sub, "uninstall" | "delete"),
+        "aws" => {
+            ops.iter()
+                .any(|o| o.starts_with("delete-") || o.starts_with("terminate-") || *o == "rb")
+                || (sub == "s3" && any(&["rm"]))
+        }
+        "gcloud" | "az" | "doctl" | "gsutil" => any(&["delete", "rm", "rb"]),
+        "fly" | "flyctl" | "railway" | "heroku" | "vercel" | "netlify" | "supabase"
+        | "wrangler" => ops.iter().any(|o| o.contains("destroy") || o.contains("delete")),
+        "gh" => ops.contains(&"delete"),
+        "docker" | "podman" => {
+            (any(&["volume"]) && any(&["rm", "prune"]))
+                || (sub == "system" && any(&["prune"]))
+                || (any(&["down"]) && has(args, 'v', "--volumes"))
+        }
+        "docker-compose" => sub == "down" && has(args, 'v', "--volumes"),
+        _ => false,
+    };
+    if destroys {
+        sh.add(
+            Kind::InfraDestroy,
+            format!("{name} {}", ops.iter().take(3).copied().collect::<Vec<_>>().join(" ")),
+        );
+        return;
+    }
+    let publishes = match name {
+        "npm" | "pnpm" | "yarn" | "cargo" | "uv" | "poetry" | "gem" => {
+            matches!(sub, "publish" | "push") && !args.contains(&"--dry-run")
+        }
+        "twine" => sub == "upload",
+        "docker" | "podman" => sub == "push",
+        "gh" => sub == "release" && any(&["create"]),
+        _ => false,
+    };
+    if publishes {
+        sh.add(Kind::Publish, format!("{name} {sub}"));
+        return;
+    }
+    if (any(&["migrate"]) && any(&["reset"])) || any(&["db:drop", "db:reset"]) {
+        sh.add(Kind::DatabaseDestroy, format!("{name} database reset"));
+        return;
+    }
+    // Launchers: look at what they launch.
+    let launched = match (name, sub) {
+        ("uv" | "poetry" | "pipenv" | "pdm" | "rye", "run") => {
+            args.iter().position(|a| *a == "run").map(|at| at + 1)
+        }
+        ("pnpm" | "yarn", "dlx") => args.iter().position(|a| *a == "dlx").map(|at| at + 1),
+        ("npx" | "bunx" | "pnpx" | "uvx", _) => Some(0),
+        _ => None,
+    };
+    if let Some(at) = launched {
+        let mut rest = &args[at..];
+        while let Some((first, tail)) = rest.split_first() {
+            match *first {
+                "--with" | "--python" | "-p" | "--project" | "--directory" | "--group"
+                | "--extra" => {
+                    rest = tail.get(1..).unwrap_or(&[]);
+                }
+                f if f.starts_with('-') => rest = tail,
+                _ => break,
+            }
+        }
+        let inner: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+        run(sh, &inner, &Stdin::default());
+        return;
+    }
+    if !is_ordinary(name) && !matches!(args, ["--version" | "-V" | "--help" | "-h"]) {
+        sh.add(Kind::UnseenCode, name);
+    }
+}
+
+/// Arguments that are not options.
+pub(super) fn operands<'a>(args: &[&'a str]) -> Vec<&'a str> {
+    let mut literal = false;
+    args.iter()
+        .filter(|a| {
+            if **a == "--" && !literal {
+                literal = true;
+                return false;
+            }
+            literal || !a.starts_with('-') || **a == "-"
+        })
+        .copied()
+        .collect()
+}
+
+fn short(arg: &str) -> Option<&str> {
+    arg.strip_prefix('-').filter(|s| !s.starts_with('-'))
+}
+
+/// Whether a flag is present, alone or combined as in `-rf`.
+pub(super) fn has(args: &[&str], letter: char, long: &str) -> bool {
+    args.iter()
+        .take_while(|a| **a != "--")
+        .any(|a| *a == long || short(a).is_some_and(|s| s.contains(letter)))
+}
