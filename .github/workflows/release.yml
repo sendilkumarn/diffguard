@@ -28,7 +28,11 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
       - run: cargo test --locked
       - run: cargo build --release --locked --target "$TARGET"
-      - run: tar -czf "diffguard-$TARGET.tar.gz" -C "target/$TARGET/release" diffguard -C "$GITHUB_WORKSPACE" README.md LICENSE
+      - name: Package
+        run: |
+          mkdir "diffguard-$TARGET"
+          cp "target/$TARGET/release/diffguard" README.md LICENSE "diffguard-$TARGET/"
+          tar -czf "diffguard-$TARGET.tar.gz" "diffguard-$TARGET"
       - uses: actions/upload-artifact@v4
         with:
           name: diffguard-${{ matrix.target }}
@@ -45,7 +49,7 @@ jobs:
         with:
           merge-multiple: true
           path: dist
-      - run: cd dist && sha256sum *.tar.gz > SHA256SUMS
+      - run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
