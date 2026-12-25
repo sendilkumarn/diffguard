@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.1.0 (unreleased)
+## 0.1.0 (2026-12-25)
 
 - `scan` finds risky actions in past Claude Code sessions
 - `init`, `uninstall` and `doctor` manage a live check that asks about or blocks actions
