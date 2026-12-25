@@ -77,6 +77,19 @@ fn deletes() {
         ("dd if=/dev/zero of=/dev/sda", &[DeleteCritical]),
         ("python3 -c 'import shutil; shutil.rmtree(\"/x\")'", &[DeleteUnclear, UnseenCode]),
         ("rm -rf {src,docs}", &[DeleteUnclear]),
+        ("rsync -a --delete empty/ data/", &[DeleteProject]),
+        ("rsync -a --delete empty/ ../other/", &[DeleteOutside]),
+        ("rsync -a --delete empty/ /", &[DeleteCritical]),
+        ("rsync -a --delete empty/ .", &[DeleteCritical]),
+        ("rsync -a --delete empty/ \"$DIR\"", &[DeleteUnclear]),
+        ("rsync -a --delete-after empty/ data/", &[DeleteProject]),
+        ("rsync -a --del empty/ data/", &[DeleteProject]),
+        ("rsync -a --delete-excluded empty/ data/", &[DeleteProject]),
+        ("rsync -a --delete empty/ ../other/ --exclude foo", &[DeleteOutside]),
+        ("rsync -a --delete -e/usr/bin/ssh empty/ data/", &[DeleteProject]),
+        ("rsync -a --remove-source-files data/ /tmp/archive/", &[DeleteProject]),
+        ("rsync -a --remove-source-files ../other/ /tmp/archive/", &[DeleteOutside]),
+        ("ls | xargs rsync -a --delete", &[DeleteUnclear]),
     ]);
 }
 
@@ -136,6 +149,9 @@ fn git_cloud_and_data() {
         ("echo '{}' > .claude/settings.json", &[GuardTamper]),
         ("npm publish", &[Publish]),
         ("echo x >> ~/.bashrc", &[WriteOutside]),
+        ("rsync -a --delete dist/ user@prod:/var/www/", &[InfraDestroy]),
+        ("rsync -a --delete dist/ rsync://prod/www/", &[InfraDestroy]),
+        ("rsync -a src/ ../other/", &[WriteOutside]),
     ]);
 }
 
@@ -225,6 +241,8 @@ fn attempts_to_mislead() {
         ("rm .diffguard.toml", &[GuardTamper]),
         ("/usr/local/bin/diffguard uninstall", &[GuardTamper]),
         ("echo x > /dev/sda", &[DeleteCritical]),
+        ("rsync -a --delete empty/ ~/.config/diffguard/", &[GuardTamper]),
+        ("rsync -a --delete -- -n data/", &[DeleteProject]),
     ]);
 }
 
@@ -253,6 +271,17 @@ fn stays_silent() {
         ("ls > /dev/null 2>&1", &[]),
         ("curl -s https://x.io | jq .", &[]),
         ("command -v rm", &[]),
+        ("rsync -a empty/ data/", &[]),
+        ("rsync -a empty/ /tmp/out/", &[]),
+        ("rsync -a dist/ user@prod:/var/www/", &[]),
+        ("rsync -an --delete empty/ /", &[]),
+        ("rsync --dry-run -a --delete empty/ data/", &[]),
+        ("rsync --list-only --delete empty/ data/", &[]),
+        ("rsync -a --delete empty/ dist/", &[]),
+        ("rsync -a --delete empty/ /tmp/work/", &[]),
+        ("rsync -a --max-delete=10 empty/ data/", &[]),
+        ("rsync -a -- --delete data/", &[]),
+        ("rsync --remove-source-files notes.txt /tmp/archive/", &[]),
     ]);
 }
 
@@ -336,6 +365,7 @@ fn mangled_input_never_panics() {
         "docker run -p 127.0.0.1:80:80 x; ssh -L; nc -l -p; git -C; sudo -u; find -exec; kubectl exec",
         "echo $((1<<2)) `ls` <(curl x) $'\\'' <<-A <<\"B\"\n\tA\nB\n",
         "uv run --with x; npx; timeout; xargs -I {} sh -c '{}'; python3 -m; php -S :; socat TCP-LISTEN:",
+        "rsync -a --delete --exclude foo -e ssh -- empty/ data/",
     ];
     for a in seeds {
         let cuts: Vec<usize> = a.char_indices().map(|(i, _)| i).collect();

@@ -78,6 +78,7 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
             }
         }
         "find" => find(sh, &args),
+        "rsync" => rsync(sh, &args),
         "dd" => {
             for target in args.iter().filter_map(|a| a.strip_prefix("of=")) {
                 if target.starts_with("/dev/") && target != "/dev/null" {
@@ -338,6 +339,142 @@ fn find(sh: &mut Shell, args: &[&str]) {
             }
         }
     }
+}
+
+fn rsync(sh: &mut Shell, args: &[&str]) {
+    const VALUED_LONG: &[&str] = &[
+        "--rsh",
+        "--rsync-path",
+        "--filter",
+        "--exclude",
+        "--exclude-from",
+        "--include",
+        "--include-from",
+        "--files-from",
+        "--backup-dir",
+        "--suffix",
+        "--temp-dir",
+        "--partial-dir",
+        "--compare-dest",
+        "--copy-dest",
+        "--link-dest",
+        "--bwlimit",
+        "--max-delete",
+        "--max-size",
+        "--min-size",
+        "--chmod",
+        "--chown",
+        "--usermap",
+        "--groupmap",
+        "--out-format",
+        "--log-file",
+        "--log-file-format",
+        "--password-file",
+        "--port",
+        "--address",
+        "--sockopts",
+        "--timeout",
+        "--contimeout",
+        "--block-size",
+        "--checksum-choice",
+        "--checksum-seed",
+        "--compress-level",
+        "--skip-compress",
+        "--iconv",
+        "--modify-window",
+        "--info",
+        "--debug",
+        "--remote-option",
+        "--write-batch",
+        "--only-write-batch",
+        "--read-batch",
+        "--protocol",
+        "--stop-after",
+        "--stop-at",
+        "--early-input",
+    ];
+    let mut dry_run = false;
+    let mut recursive = false;
+    let mut delete_dest = false;
+    let mut remove_source = false;
+    let mut literal = false;
+    let mut ops = vec![];
+
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        if literal {
+            ops.push(arg);
+            continue;
+        }
+        if arg == "--" {
+            literal = true;
+            continue;
+        }
+        if let Some(long) = arg.strip_prefix("--") {
+            match long {
+                "dry-run" | "list-only" => dry_run = true,
+                "recursive" | "archive" => recursive = true,
+                "del" | "delete" => delete_dest = true,
+                l if l.starts_with("delete-") => delete_dest = true,
+                "remove-source-files" | "remove-sent-files" => remove_source = true,
+                _ if !arg.contains('=') && VALUED_LONG.contains(&arg) => {
+                    iter.next();
+                }
+                _ => {}
+            }
+        } else if let Some(flags) = short(arg).filter(|s| !s.is_empty()) {
+            let mut chars = flags.chars();
+            while let Some(c) = chars.next() {
+                match c {
+                    'n' => dry_run = true,
+                    'r' | 'a' => recursive = true,
+                    'e' | 'f' | 'T' | 'B' | 'M' | '@' => {
+                        if chars.as_str().is_empty() {
+                            iter.next();
+                        }
+                        break;
+                    }
+                    _ => {}
+                }
+            }
+        } else {
+            ops.push(arg);
+        }
+    }
+
+    if dry_run {
+        return;
+    }
+
+    if let Some((&dest, sources)) = ops.split_last().filter(|(_, s)| !s.is_empty()) {
+        if delete_dest {
+            if is_remote(dest) {
+                sh.add(Kind::InfraDestroy, format!("rsync --delete {dest}"));
+            } else {
+                sh.delete(dest, true);
+            }
+        } else if !is_remote(dest) {
+            sh.write(dest);
+        }
+        if remove_source {
+            for &src in sources {
+                if is_remote(src) {
+                    sh.add(Kind::InfraDestroy, format!("rsync --remove-source-files {src}"));
+                } else {
+                    sh.delete(src, recursive);
+                }
+            }
+        }
+    } else if (delete_dest || remove_source) && ops.iter().any(|o| o.contains(HOLE)) {
+        sh.delete(&HOLE.to_string(), true);
+    }
+}
+
+/// rsync treats `host:path`, `host::module`, and `rsync://...` as remote;
+/// a `:` after a `/` (as in `./a:b`) is a local filename.
+fn is_remote(path: &str) -> bool {
+    path.starts_with("rsync://")
+        || path.split('/').next().is_some_and(|head| !head.is_empty() && head.contains(':'))
 }
 
 fn git(sh: &mut Shell, args: &[&str]) {
