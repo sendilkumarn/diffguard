@@ -50,7 +50,7 @@ pub fn init(project: bool, mode: Mode, dry_run: bool) -> Result<()> {
     if exe.components().any(|c| c.as_os_str() == "target") {
         println!(
             "\nWarning: this is a build folder ({}). If it is cleaned, every action will be \
-             blocked. Run `cargo install --path .` and then `init` from the installed copy.",
+             blocked. Run `cargo install diffguard-cli` and then `init` from the installed copy.",
             exe.display()
         );
     }

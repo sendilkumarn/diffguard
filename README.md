@@ -13,7 +13,7 @@ steering one, that is trying to get around it. See [what it can't do](#what-it-c
 ## Try it without installing anything into Claude Code
 
 ```bash
-cargo install --path .
+cargo install diffguard-cli   # the command is `diffguard`
 diffguard scan
 ```
 

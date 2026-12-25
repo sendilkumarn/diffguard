@@ -19,7 +19,7 @@ use diffguard::{Action, Context, Mode, Rules, Verdict, worktrees};
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 #[derive(Parser)]
-#[command(version, about = "Catches common dangerous actions by coding agents")]
+#[command(name = "diffguard", version, about = "Catches common dangerous actions by coding agents")]
 struct Cli {
     #[command(subcommand)]
     command: Command,

@@ -1,14 +1,22 @@
 [package]
-name = "diffguard"
+name = "diffguard-cli"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.90"
 description = "Catches common dangerous actions by coding agents before they run"
 license = "Apache-2.0"
+repository = "https://github.com/sendilkumarn/diffguard"
 readme = "README.md"
 keywords = ["claude", "agents", "security", "guardrails", "hooks"]
 categories = ["command-line-utilities", "development-tools"]
 exclude = [".github"]
+
+[lib]
+name = "diffguard"
+
+[[bin]]
+name = "diffguard"
+path = "src/main.rs"
 
 [dependencies]
 clap = { version = "4.6.10", features = ["derive"] }
