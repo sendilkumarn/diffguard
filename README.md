@@ -131,6 +131,9 @@ outlived their agent.
   test suite does. Only strict mode asks about those.
 - **Catch everything in a script.** Inside a script file, deletes whose target depends on the
   script's arguments are not reported, since nearly every script would trigger that.
+- **Know every wrapper.** It reads through the common ones, `sudo`, `env`, `timeout`, `xargs`,
+  `flock`, `strace`, `su`, `chroot`, `watch` and the rest, to judge what they run. A wrapper it
+  does not know is reported as code it cannot see, which only strict mode asks about.
 - **Judge other tools.** It checks shell commands and file reads, writes and edits. MCP tools and
   web requests made by the agent are not checked.
 - **Follow a secret across two commands.** Reading a secret and sending it are caught when one
