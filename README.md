@@ -136,8 +136,12 @@ outlived their agent.
 - **Know every wrapper.** It reads through the common ones, `sudo`, `env`, `timeout`, `xargs`,
   `flock`, `strace`, `su`, `chroot`, `watch` and the rest, to judge what they run. A wrapper it
   does not know is reported as code it cannot see, which only strict mode asks about.
-- **Judge other tools.** It checks shell commands and file reads, writes and edits. MCP tools and
-  web requests made by the agent are not checked.
+- **Judge every MCP tool.** MCP servers name and shape their tools however they like, so there is
+  nothing to rely on. The shapes that recur are read: a server that runs commands is judged as
+  `Bash` is, and one that reads, writes or deletes files is judged as those. A tool matching no
+  shape is left alone unless its name says it destroys something, in which case it asks. Reporting
+  every unrecognised MCP call would ask about all of them.
+- **Judge the agent's own web requests.** Those do not come through a tool call.
 - **Follow a secret across two commands.** Reading a secret and sending it are caught when one
   command does both. Writing it to a file and sending that file later is not: judging never
   remembers what an earlier action did.

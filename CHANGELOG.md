@@ -4,6 +4,15 @@
 
 ### Added
 
+- MCP tool calls are judged. They were never reached before: the hook was registered for Claude
+  Code's own tools by name, and an MCP tool is called `mcp__<server>__<tool>`, so a filesystem
+  server's delete or a shell server's command went past everything. The hook now also matches
+  `mcp__.*`, and the shapes that recur across servers become ordinary actions, after which every
+  rule applies. A tool matching no shape is left alone unless its name says it destroys something,
+  since asking about every unrecognised MCP call would be the quickest way to have the guard
+  switched off. `diffguard init` registers the wider matcher; run it again to pick this up.
+- `Action::DeleteFile`, for a tool that deletes a path directly. No tool of Claude Code's own does.
+
 - Two more effects that follow from an action doing two things at once, each stricter than either
   half on its own:
   - `secret_outside`, when a secret is read and written where the project does not reach, such as

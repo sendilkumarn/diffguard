@@ -32,8 +32,16 @@ pub struct History {
 /// Tools we judge. Kept in one place so the hook and `scan` agree.
 pub const TOOLS: &str = "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|Read";
 
+/// What the hook is registered for. A matcher holding anything but letters,
+/// digits, underscores, hyphens, spaces, commas and pipes is read as a regular
+/// expression, which is how `mcp__.*` reaches every MCP tool on every server.
+pub const MATCHER: &str = "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|Read|mcp__.*";
+
 /// None if this is a tool we don't judge.
 pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
+    if name.starts_with("mcp__") {
+        return super::mcp::action_from_tool(name, input);
+    }
     if !TOOLS.split('|').any(|t| t == name) {
         return None;
     }
@@ -145,4 +153,17 @@ fn read_session(path: &Path, history: &mut History, seen: &mut HashSet<String>) 
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{MATCHER, TOOLS};
+
+    /// `MATCHER` repeats `TOOLS` because a `const` cannot be built from
+    /// another one here. Keep them from drifting apart.
+    #[test]
+    fn matcher_covers_every_tool() {
+        assert!(MATCHER.starts_with(TOOLS), "MATCHER must extend TOOLS, not replace it");
+        assert!(MATCHER.ends_with("|mcp__.*"), "MATCHER must still reach MCP tools");
+    }
 }

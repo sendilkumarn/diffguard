@@ -174,6 +174,12 @@ pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
             one(Kind::ReadSecret, &paths::show(path))
         }
         Action::ReadFile { .. } => Analysis::default(),
+        Action::DeleteFile { path, recursive } => Analysis {
+            effects: paths::delete_effect(path, *recursive, Some(&ctx.cwd), ctx)
+                .into_iter()
+                .collect(),
+            ..Default::default()
+        },
         Action::Unreadable { what } => one(Kind::Opaque, what),
     }
 }
