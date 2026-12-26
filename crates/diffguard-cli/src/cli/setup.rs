@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 use diffguard::Mode;
-use diffguard::adapters::claude_code::TOOLS;
+use diffguard::adapters::claude_code::MATCHER;
 use serde_json::{Map, Value, json};
 
 use super::{Result, home, load_rules, read_if_exists, rules_path};
@@ -228,7 +228,7 @@ fn add_hook(settings: &mut Value, exe: &Path) -> std::result::Result<(), &'stati
         .as_array_mut()
         .ok_or("`hooks.PreToolUse` is not a list")?
         .push(json!({
-            "matcher": TOOLS,
+            "matcher": MATCHER,
             "hooks": [{
                 "type": "command",
                 "command": exe,

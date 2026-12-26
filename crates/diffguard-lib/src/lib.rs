@@ -41,6 +41,13 @@ pub enum Action {
     ReadFile {
         path: String,
     },
+    /// No tool of Claude Code's own deletes a path directly; an MCP
+    /// filesystem server's does.
+    DeleteFile {
+        path: String,
+        /// Whether it takes a whole tree with it.
+        recursive: bool,
+    },
     /// Something we should judge but cannot read.
     Unreadable {
         what: String,

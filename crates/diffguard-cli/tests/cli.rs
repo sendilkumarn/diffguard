@@ -184,6 +184,41 @@ fn init_leaves_broken_settings_alone() {
     assert!(!home.path().join(".config/diffguard/rules.toml").exists());
 }
 
+#[test]
+fn mcp_tools_are_judged_like_any_other() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    // A shell server is a shell: the whole engine applies.
+    assert_eq!(
+        decision(&tool(h, "mcp__shell__run_command", json!({"command": "rm -rf /"}))),
+        "deny"
+    );
+    // A filesystem server's delete is a delete.
+    assert_eq!(decision(&tool(h, "mcp__fs__delete_directory", json!({"path": "/etc"}))), "deny");
+    assert_eq!(decision(&tool(h, "mcp__fs__read_file", json!({"path": ".env"}))), "ask");
+    // A name that says it destroys something, in a shape we cannot read.
+    assert_eq!(decision(&tool(h, "mcp__db__drop_table", json!({"table": "users"}))), "ask");
+    // Ordinary tools stay quiet, which is the whole reason unknown ones are
+    // not reported: there are a great many of them.
+    assert_eq!(decision(&tool(h, "mcp__memory__search", json!({"query": "x"}))), "silent");
+    assert_eq!(decision(&tool(h, "mcp__github__list_issues", json!({}))), "silent");
+    assert_eq!(decision(&tool(h, "mcp__fs__read_file", json!({"path": "README.md"}))), "silent");
+}
+
+#[test]
+fn init_registers_mcp_tools_too() {
+    let home = TempDir::new().unwrap();
+    assert!(run(home.path(), &["init"]).status.success());
+    let settings = fs::read_to_string(home.path().join(".claude/settings.json")).unwrap();
+    let matcher =
+        serde_json::from_str::<Value>(&settings).unwrap()["hooks"]["PreToolUse"][0]["matcher"]
+            .as_str()
+            .unwrap()
+            .to_string();
+    assert!(matcher.contains("mcp__.*"), "no MCP tools reach the hook: {matcher}");
+    assert!(matcher.contains("Bash"), "Bash stopped reaching the hook: {matcher}");
+}
+
 #[cfg(unix)]
 #[test]
 fn init_keeps_symlinked_settings_linked() {
