@@ -1042,3 +1042,77 @@ pub(super) fn has(args: &[&str], letter: char, long: &str) -> bool {
         .take_while(|a| **a != "--")
         .any(|a| *a == long || short(a).is_some_and(|s| s.contains(letter)))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn flags_are_read_alone_or_run_together() {
+        assert!(has(&["-r", "-f", "/"], 'r', "--recursive"));
+        assert!(has(&["-rf", "/"], 'r', "--recursive"));
+        assert!(has(&["-rf", "/"], 'f', "--force"));
+        assert!(has(&["--recursive", "/"], 'r', "--recursive"));
+        assert!(!has(&["-f", "/"], 'r', "--recursive"));
+        // Everything after `--` is an operand, however it is spelled.
+        assert!(!has(&["--", "-rf"], 'r', "--recursive"));
+        // A long flag is not a bag of short ones: `--force` holds an `r`.
+        assert!(!has(&["--force"], 'r', "--recursive"));
+    }
+
+    #[test]
+    fn operands_are_what_is_left_after_the_flags() {
+        assert_eq!(operands(&["-rf", "a", "b"]), vec!["a", "b"]);
+        assert_eq!(operands(&["a", "-rf", "b"]), vec!["a", "b"]);
+        assert_eq!(operands(&["--", "-rf"]), vec!["-rf"]);
+        assert_eq!(operands(&["-rf"]), Vec::<&str>::new());
+    }
+
+    #[test]
+    fn the_literal_command_inside_a_call_is_read_or_given_up_on() {
+        let c = |s: &str| literal_command(s);
+        // One string, either quote.
+        assert_eq!(c(r#""rm -rf /")"#).as_deref(), Some("rm -rf /"));
+        assert_eq!(c("'rm -rf /')").as_deref(), Some("rm -rf /"));
+        assert_eq!(c(r#" "rm -rf /" )"#).as_deref(), Some("rm -rf /"));
+        // A list of words, as subprocess.run takes.
+        assert_eq!(c(r#"["rm", "-rf", "/"])"#).as_deref(), Some("rm -rf /"));
+        assert_eq!(c(r#"['rm','-rf','/'])"#).as_deref(), Some("rm -rf /"));
+        // Built at run time: there is nothing to read, and nothing is guessed.
+        assert_eq!(c("cmd)"), None);
+        assert_eq!(c("f'rm -rf {p}')"), None);
+        assert_eq!(c(""), None);
+        assert_eq!(c("("), None);
+        // Unterminated, which must not panic or invent a command.
+        assert_eq!(c(r#""rm -rf /"#), None);
+    }
+
+    #[test]
+    fn a_destination_keeps_the_host_and_drops_the_rest() {
+        let d = |args: &[&str]| destination(args);
+        assert_eq!(d(&["https://example.com/path"]), "example.com");
+        assert_eq!(d(&["https://example.com:8443/p?q=1"]), "example.com");
+        assert_eq!(d(&["example.com/p"]), "example.com");
+        // A password can sit in the userinfo, so only what follows `@` is kept.
+        assert_eq!(d(&["https://user:pw@example.com/p"]), "example.com");
+        // Nothing that looks like a host at all.
+        assert_eq!(d(&["-X", "POST"]), "another host");
+    }
+
+    #[test]
+    fn destroyed_data_is_told_from_a_query_that_selects_something() {
+        assert!(destroys_data("DROP TABLE users").is_some());
+        assert!(destroys_data("drop   table  users").is_some());
+        assert!(destroys_data("TRUNCATE users").is_some());
+        assert!(destroys_data("DROP DATABASE app").is_some());
+        assert!(destroys_data("FLUSHALL").is_some());
+        // A delete is reported only when it names no rows in particular.
+        assert!(destroys_data("DELETE FROM users").is_some());
+        assert!(destroys_data("DELETE FROM users WHERE id = 1").is_none());
+        // Reading is not destroying.
+        assert!(destroys_data("SELECT * FROM users").is_none());
+        assert!(destroys_data("UPDATE users SET x = 1").is_none());
+        // A word that merely contains one of the needles.
+        assert!(destroys_data("SELECT dropped FROM events").is_none());
+    }
+}
