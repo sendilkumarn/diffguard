@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Fixed
+
+- A command run through a wrapper was not judged, so `flock /tmp/l rm -rf /`, `strace rm -rf /`,
+  `su -c 'rm -rf /'`, `chroot /mnt rm -rf /` and others were reported only as code we cannot see,
+  which never blocks in any mode. Now the wrapped command is read: `flock`, `strace`, `ltrace`,
+  `valgrind`, `catchsegv`, `proxychains`, `torify`, `ssh-agent`, `gtimeout`, `systemd-run`,
+  `parallel`, `su`, `runuser`, `chroot`, `unshare`, `nsenter`, `script -c`, `watch`,
+  `direnv exec`, `aws-vault exec` and `dotenv run`.
+- `su`, `runuser`, `chroot`, `unshare` and `nsenter` now also count as privileged, as `sudo` does.
+- `bash -c -- 'rm -rf /'` was missed: a `--` between the flag and the code made the code
+  invisible. Same for `sh`, `zsh` and the other shells.
+
 ### Added
 
 - Catches exfiltration: an action that both reads a secret and sends data off this machine is

@@ -135,6 +135,8 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
         }
         "dropdb" => sh.add(Kind::DatabaseDestroy, "dropdb"),
         _ if name.starts_with("mkfs") => sh.add(Kind::DeleteCritical, name),
+        "su" | "runuser" => as_user(sh, name, &args),
+        "script" | "watch" => hands_to_shell(sh, name, &args),
         _ if SHELLS.contains(&name) => shell(sh, name, &args, stdin),
         _ if is_interpreter(name) => interpreter(sh, name, &args, stdin),
         "docker" | "podman" | "kubectl" | "docker-compose" if container_exec(&args).is_some() => {
@@ -159,19 +161,36 @@ fn unwrap(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) -> bool {
     let valued: &[&str] = match name {
         "sudo" | "doas" => &["-u", "-g", "-h", "-p", "-C", "-D", "--user", "--group"],
         "env" => &["-u", "--unset", "-C", "--chdir"],
-        "timeout" => &["-s", "--signal", "-k", "--kill-after"],
+        "timeout" | "gtimeout" => &["-s", "--signal", "-k", "--kill-after"],
         "nice" | "ionice" => &["-n", "-c"],
         "xargs" => &["-I", "-n", "-P", "-L", "-d", "-s", "-a", "--max-args", "--max-procs"],
+        "parallel" => &["-j", "--jobs", "-N", "-L", "--delay", "--timeout", "--retries"],
         "stdbuf" => &["-i", "-o", "-e"],
         "time" => &["-f", "-o"],
         "exec" => &["-a"],
-        "nohup" | "command" | "builtin" | "setsid" | "busybox" => &[],
+        "flock" => &["-w", "--wait", "-E", "--conflict-exit-code"],
+        "chroot" => &["--userspec", "--groups"],
+        "unshare" => &["--map-user", "--map-group", "--setuid", "--setgid", "-w", "--wd"],
+        "nsenter" => {
+            &["-t", "--target", "-S", "--setuid", "-G", "--setgid", "-w", "--wd", "-n", "--net"]
+        }
+        "strace" | "ltrace" => &["-e", "-o", "-p", "-s", "-E", "-u"],
+        "valgrind" => &["--tool", "--log-file"],
+        "proxychains" | "proxychains4" => &["-f"],
+        "systemd-run" => &["-p", "--property", "--unit", "-u", "--slice", "--uid", "--gid"],
+        // Subcommand launchers: `direnv exec DIR CMD`, `aws-vault exec P -- CMD`,
+        // `dotenv run CMD`. The flag loop stops at the subcommand, which the
+        // operand skip below then steps over.
+        "direnv" | "aws-vault" | "dotenv" => &[],
+        "nohup" | "command" | "builtin" | "setsid" | "busybox" | "catchsegv" | "torify"
+        | "ssh-agent" => &[],
         _ => return false,
     };
     if name == "command" && args.first().is_some_and(|a| matches!(*a, "-v" | "-V")) {
         return true;
     }
-    if matches!(name, "sudo" | "doas") {
+    let asking = matches!(args, ["--help" | "-h" | "--version" | "-V"]);
+    if matches!(name, "sudo" | "doas" | "chroot" | "unshare" | "nsenter") && !asking {
         sh.add(Kind::Privileged, name);
     }
     let mut rest = args;
@@ -188,10 +207,49 @@ fn unwrap(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) -> bool {
             break;
         }
     }
-    if name == "timeout" {
+    // Only these subcommands launch something; anything else they do is not a
+    // wrapper at all, so leave it to the ordinary path.
+    if matches!(name, "direnv" | "aws-vault" | "dotenv")
+        && !matches!(rest.first(), Some(&"exec") | Some(&"run"))
+    {
+        return false;
+    }
+    // Operands of the wrapper's own, before the program: a duration, a lock
+    // file, a new root, or a subcommand and what it takes.
+    let skip = match name {
+        "timeout" | "gtimeout" | "flock" | "chroot" => 1,
+        // `exec DIR`, `exec PROFILE`, `run`.
+        "direnv" | "aws-vault" => 2,
+        "dotenv" => 1,
+        _ => 0,
+    };
+    if matches!(name, "timeout" | "gtimeout" | "flock" | "chroot") {
+        // `flock file -c 'code'` puts the code behind a flag instead.
+        if name == "flock" && rest.get(1).is_some_and(|a| *a == "-c" || *a == "--command") {
+            match rest.get(2) {
+                Some(code) => sh.run_nested(code),
+                None => sh.add(Kind::Opaque, name),
+            }
+            return true;
+        }
+        rest = rest.get(1..).unwrap_or(&[]);
+    } else if skip > 0 {
+        rest = rest.get(skip..).unwrap_or(&[]);
+    }
+    // `aws-vault exec p -- cmd`: the separator survives the skip.
+    if rest.first() == Some(&"--") {
         rest = rest.get(1..).unwrap_or(&[]);
     }
     let mut inner: Vec<String> = rest.iter().map(|s| s.to_string()).collect();
+    // `parallel CMD ::: a b c` runs CMD once per item, so the items are the
+    // command's arguments. Without a list they arrive at run time, as for xargs.
+    if name == "parallel" {
+        if let Some(at) = inner.iter().position(|a| a == ":::" || a == "::::") {
+            inner.remove(at);
+        } else {
+            inner.push(HOLE.to_string());
+        }
+    }
     if name == "xargs" && !inner.is_empty() {
         // The arguments arrive at run time, so we cannot know them.
         inner.push(HOLE.to_string());
@@ -202,10 +260,66 @@ fn unwrap(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) -> bool {
     true
 }
 
-fn shell(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) {
-    // `-c`, or combined as in `-lc`.
-    if let Some(at) = args.iter().position(|a| short(a).is_some_and(|s| s.contains('c'))) {
+/// `script -c CODE file` and `watch [options] CMD...` both pass a command
+/// string to a shell, so read it as nested code rather than giving up.
+fn hands_to_shell(sh: &mut Shell, name: &str, args: &[&str]) {
+    let code = if name == "script" {
+        // `-c`, possibly combined as in `-qc`.
+        args.iter()
+            .position(|a| short(a).is_some_and(|s| s.contains('c')))
+            .and_then(|at| args[at + 1..].iter().find(|a| **a != "--"))
+            .map(|code| (*code).to_string())
+    } else {
+        // `watch` takes only `-n`/`--interval` with a value; its other flags
+        // are on their own, and `-c` means colour, not a command. What is left
+        // is the command, which it runs through a shell.
+        let mut rest = args;
+        while let Some((first, tail)) = rest.split_first() {
+            if matches!(*first, "-n" | "--interval") {
+                rest = tail.get(1..).unwrap_or(&[]);
+            } else if first.starts_with('-') {
+                rest = tail;
+            } else {
+                break;
+            }
+        }
+        (!rest.is_empty()).then(|| rest.join(" "))
+    };
+    match code {
+        Some(code) => sh.run_nested(&code),
+        None => sh.add(Kind::UnseenCode, name),
+    }
+}
+
+/// `su [user] -c CODE` and `runuser -u user -- CMD` both run something as
+/// another user, which is privileged however it is written. The code itself is
+/// in plain sight either way, so read it rather than giving up on it.
+fn as_user(sh: &mut Shell, name: &str, args: &[&str]) {
+    sh.add(Kind::Privileged, name);
+    if let Some(at) = args.iter().position(|a| matches!(*a, "-c" | "--command")) {
         match args.get(at + 1) {
+            Some(code) => sh.run_nested(code),
+            None => sh.add(Kind::Opaque, name),
+        }
+    } else if let Some(at) = args.iter().position(|a| *a == "--") {
+        let inner: Vec<String> = args[at + 1..].iter().map(|s| s.to_string()).collect();
+        if inner.is_empty() {
+            sh.add(Kind::UnseenCode, name);
+        } else {
+            run(sh, &inner, &Stdin::default());
+        }
+    } else {
+        // A login shell with no command: whatever is typed into it is unknown.
+        sh.add(Kind::UnseenCode, name);
+    }
+}
+
+fn shell(sh: &mut Shell, name: &str, args: &[&str], stdin: &Stdin) {
+    // `-c`, or combined as in `-lc`. A `--` may sit between the flag and the
+    // code: `bash -c -- 'rm -rf /'` runs it just the same.
+    if let Some(at) = args.iter().position(|a| short(a).is_some_and(|s| s.contains('c'))) {
+        let code = args[at + 1..].iter().find(|a| **a != "--");
+        match code {
             Some(code) => sh.run_nested(code),
             None => sh.add(Kind::Opaque, name),
         }
