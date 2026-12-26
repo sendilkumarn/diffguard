@@ -320,6 +320,31 @@ fn permissions_across_a_critical_tree() {
 }
 
 #[test]
+fn git_refs_and_the_reflog() {
+    check(&[
+        // The same deletion as `branch -D`, one layer down.
+        ("git update-ref -d refs/heads/main", &[GitDiscard]),
+        ("git update-ref --delete refs/heads/x", &[GitDiscard]),
+        ("git tag -d v1", &[GitDiscard]),
+        // Throwing away what makes `reset --hard` survivable.
+        ("git reflog expire --expire=now --all", &[GitDiscard]),
+        ("git reflog expire --expire-unreachable=now --all", &[GitDiscard]),
+        ("git reflog delete HEAD@{0}", &[GitDiscard]),
+        ("git gc --prune=now", &[GitDiscard]),
+        ("git prune", &[GitDiscard]),
+        // Reading, writing and tidying are not throwing away.
+        ("git update-ref refs/heads/x HEAD", &[]),
+        ("git tag v1", &[]),
+        ("git tag -l", &[]),
+        ("git reflog", &[]),
+        ("git reflog show", &[]),
+        ("git gc", &[]),
+        ("git gc --aggressive", &[]),
+        ("git gc --prune=never", &[]),
+    ]);
+}
+
+#[test]
 fn interpreters_that_shell_out() {
     check(&[
         // The command is a literal sitting right there, in every language.

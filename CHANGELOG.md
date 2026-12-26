@@ -22,6 +22,13 @@
   `permissions_critical`, and blocks: the original modes of a tree are recorded nowhere, so it is
   as hard to undo as a delete. The project itself is exempt, since `chown -R me:me .` is how you
   take back files a container left behind.
+- `git update-ref -d refs/heads/main` deleted a branch in silence, though `git branch -D` is
+  caught; it is the same deletion one layer down. `git tag -d` likewise.
+- Destroying the reflog went unnoticed, which matters because the reflog is what makes
+  `git reset --hard` survivable. `git reflog expire --expire=now`, `git reflog delete`,
+  `git gc --prune=now` and `git prune` now count as discarding git work. Tidying that keeps the
+  reflog, such as plain `git gc` or `--prune=never`, still says nothing.
+
 - An interpreter that shells out defeated every rule. `python3 -c "import os; os.system('rm -rf /')"`
   was reported only as code we cannot see, which says nothing in quiet or balanced, while plain
   `rm -rf /` blocks. The command inside `os.system`, `os.popen`, `subprocess.run`, `execSync`,
