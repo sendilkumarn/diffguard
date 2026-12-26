@@ -251,7 +251,19 @@ fn runs_later(path: &str, ctx: &Context) -> bool {
         "/etc/cron.monthly/",
         "/var/spool/cron/",
         "/.config/fish/",
+        // A hook here runs on commit, checkout, push and the rest, and the
+        // config beside it chooses where git looks for them.
+        "/.git/hooks/",
     ];
+    // Git reads these for `core.hooksPath`, for aliases that begin with `!`,
+    // and for the other keys that name a program to run.
+    const GIT_CONFIG: &[&str] = &[".gitconfig"];
+    if GIT_CONFIG.contains(&name)
+        || path.ends_with("/.git/config")
+        || path.ends_with("/.config/git/config")
+    {
+        return true;
+    }
     // A startup file counts where a shell will read it, which is the home
     // directory. A dotfiles repository holding a copy of `.bashrc` is editing
     // a file, not installing one, and must not be asked about.

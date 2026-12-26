@@ -12,6 +12,13 @@
     installing one, and says nothing.
   - `grants_access`, for a key added to `~/.ssh/authorized_keys`, which lets whoever holds it log
     in as this user for good. Blocked outside quiet mode.
+  `persists` also covers git: a file written into `.git/hooks`, a write to `.git/config`,
+  `~/.gitconfig` or `~/.config/git/config`, and `git config` setting a key that names a program for
+  git to run later, such as `core.hooksPath`, `core.sshCommand`, `credential.helper`,
+  `init.templateDir`, a `filter.*` or `diff.*` command, or an alias beginning with `!`. Ordinary
+  configuration runs nothing and says nothing: `user.name`, `core.editor`, `pull.rebase`, an alias
+  that is a plain git command, and `core.pager`, since setting that to `cat` is how an agent stops
+  git paging on it.
 
 - Two more effects that follow from an action doing two things at once, each stricter than either
   half on its own:

