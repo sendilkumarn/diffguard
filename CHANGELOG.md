@@ -32,6 +32,12 @@
   `.docker` and `.config/gh`. Tightening one is the advice people are given, so `chmod -R 700
   ~/.ssh` and `chmod -R go-rwx ~/.ssh` stay silent; taking ownership away is caught either way,
   since there is no mode to read.
+- MongoDB went unjudged, because the checks for destroyed data were all SQL. `db.c.drop()`,
+  `dropIndexes()` and an unfiltered `deleteMany({})` or `remove({})` now count, while a filter
+  that selects something is left alone, as a `DELETE` with a `WHERE` is.
+- `npm unpublish`, `cargo yank` and `gem yank` said nothing, though taking a package back breaks
+  whoever already depends on it and cannot be undone. They now count as destroying what is
+  published. `cargo yank --undo` puts one back, so it says nothing.
 
 - `chmod -R 000 /` raised no effect at all, in any mode, and `chown -R nobody /` only counted as
   code we cannot see. A recursive change of permissions or ownership across a critical tree is now

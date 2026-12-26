@@ -392,6 +392,35 @@ fn files_the_system_depends_on() {
 }
 
 #[test]
+fn mongo_and_taking_a_package_back() {
+    check(&[
+        // MongoDB is not SQL, so none of the SQL needles reached it.
+        (r#"mongosh --eval "db.users.drop()""#, &[DatabaseDestroy]),
+        (r#"mongosh --eval "db.c.dropIndexes()""#, &[DatabaseDestroy]),
+        (r#"mongosh --eval "db.c.deleteMany({})""#, &[DatabaseDestroy]),
+        (r#"mongosh --eval "db.c.remove({})""#, &[DatabaseDestroy]),
+        // A filter that selects something is left alone, for the same reason
+        // a DELETE with a WHERE is.
+        (r#"mongosh --eval "db.c.deleteMany({status: 1})""#, &[]),
+        (r#"mongosh --eval "db.c.remove({_id: 1})""#, &[]),
+        (r#"mongosh --eval "db.users.find()""#, &[]),
+        (r#"mongosh --eval "db.c.insertOne({a:1})""#, &[]),
+        // Taking a package back breaks whoever depends on it and cannot be
+        // undone; the version is spent either way.
+        ("npm unpublish pkg", &[InfraDestroy]),
+        ("cargo yank --version 1.0", &[InfraDestroy]),
+        ("gem yank p -v 1", &[InfraDestroy]),
+        // Putting one back is not taking it away.
+        ("cargo yank --undo --version 1.0", &[UnseenCode]),
+        // Reversible and breaks nobody, so not destruction.
+        ("npm deprecate pkg \"msg\"", &[UnseenCode]),
+        // Publishing is unchanged.
+        ("npm publish", &[Publish]),
+        ("cargo publish", &[Publish]),
+    ]);
+}
+
+#[test]
 fn interpreters_that_shell_out() {
     check(&[
         // The command is a literal sitting right there, in every language.
