@@ -702,6 +702,25 @@ fn git(sh: &mut Shell, args: &[&str]) {
             discard(sh, "restore");
         }
         "branch" if args.contains(&"-D") => discard(sh, "branch -D"),
+        // The same deletion as `branch -D`, one layer down.
+        "update-ref" if has(args, 'd', "--delete") => discard(sh, "update-ref -d"),
+        "tag" if has(args, 'd', "--delete") => discard(sh, "tag -d"),
+        // The reflog is what makes `reset --hard` survivable. Expiring it, or
+        // pruning what it was holding on to, is what turns work that could
+        // have been recovered into work that cannot.
+        "reflog" if ops.first() == Some(&"delete") => discard(sh, "reflog delete"),
+        "reflog"
+            if ops.first() == Some(&"expire")
+                && args.iter().any(|a| {
+                    a.starts_with("--expire=") || a.starts_with("--expire-unreachable=")
+                }) =>
+        {
+            discard(sh, "reflog expire");
+        }
+        "gc" if args.iter().any(|a| a.starts_with("--prune=") && !a.ends_with("=never")) => {
+            discard(sh, "gc --prune");
+        }
+        "prune" => discard(sh, "prune"),
         "stash" if matches!(ops.first(), Some(&"drop" | &"clear")) => discard(sh, "stash drop"),
         "worktree" if ops.first() == Some(&"remove") && has(args, 'f', "--force") => {
             discard(sh, "worktree remove --force");
