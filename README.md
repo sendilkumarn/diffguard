@@ -34,8 +34,12 @@ it blocks every action it would have checked. That is on purpose: a guard that s
 working is worse than none.
 
 Requires Linux, and Claude Code 2.1.295 or later. Older versions let actions through when a hook
-fails; `doctor` tells you. macOS is experimental: the code builds for it but has not been run on a
-Mac yet.
+fails; `doctor` tells you.
+
+macOS is experimental. The suite has been run on Apple Silicon and passes, and releases build and
+test both Apple targets, but it is not checked on every change: GitHub's hosted arm64 Macs are
+frequently never assigned, so the check cost every pull request a 15 minute wait while gating
+nothing. `ports` is also more limited on macOS, as described below.
 
 ## Commands
 
