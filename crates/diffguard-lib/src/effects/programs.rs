@@ -409,7 +409,73 @@ pub(super) fn inspect_code(sh: &mut Shell, name: &str, code: &str) {
         let call = call.trim_end_matches('(');
         sh.add(Kind::DeleteUnclear, format!("{name} code calling {call}"));
     }
+    shells_out(sh, name, code);
     network::inspect_code(sh, name, code);
+}
+
+/// Calls that hand a command to a shell. Deliberately specific: a bare
+/// `exec(` would match JavaScript's `regex.exec(string)`, which runs nothing.
+const SHELLS_OUT: &[&str] = &[
+    "os.system(",
+    "os.popen(",
+    "os.execv",
+    "subprocess.run(",
+    "subprocess.call(",
+    "subprocess.check_call(",
+    "subprocess.check_output(",
+    "subprocess.Popen(",
+    "child_process.exec(",
+    "execSync(",
+    "execFileSync(",
+    "spawnSync(",
+    "shell_exec(",
+    "passthru(",
+    "proc_open(",
+    "IO.popen(",
+    "system(",
+];
+
+/// An interpreter that shells out defeats every rule otherwise: the command is
+/// usually a literal sitting right there, so read it like any other command
+/// rather than stopping at "runs code we cannot see".
+fn shells_out(sh: &mut Shell, name: &str, code: &str) {
+    let Some((call, at)) =
+        SHELLS_OUT.iter().find_map(|c| code.find(c).map(|at| (*c, at + c.len())))
+    else {
+        return;
+    };
+    match literal_command(&code[at..]) {
+        Some(command) => sh.run_nested(&command),
+        // Built at run time, so the command cannot be read, but the fact that
+        // this code runs one can be.
+        None => sh.add(Kind::Opaque, format!("{name} code calling {}", call.trim_end_matches('('))),
+    }
+}
+
+/// The literal command in `os.system("rm -rf /")` or, as a list,
+/// `subprocess.run(["rm", "-rf", "/"])`. None when it is not a literal.
+fn literal_command(after: &str) -> Option<String> {
+    let mut words: Vec<&str> = Vec::new();
+    let mut rest = after.trim_start();
+    let list = rest.starts_with('[') || rest.starts_with('(');
+    if list {
+        rest = &rest[1..];
+    }
+    loop {
+        rest = rest.trim_start_matches([' ', ',', '\n']);
+        let quote = rest.chars().next().filter(|c| matches!(c, '"' | '\''))?;
+        let body = rest.get(1..)?;
+        let end = body.find(quote)?;
+        words.push(&body[..end]);
+        rest = body.get(end + 1..)?;
+        if !list {
+            break;
+        }
+        if !rest.trim_start().starts_with(',') {
+            break;
+        }
+    }
+    (!words.is_empty()).then(|| words.join(" "))
 }
 
 fn find(sh: &mut Shell, args: &[&str]) {
