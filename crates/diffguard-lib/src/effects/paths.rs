@@ -351,3 +351,198 @@ pub(crate) fn show(path: &str) -> String {
         .collect();
     if clean.chars().count() > 80 { clean.chars().take(79).chain(['…']).collect() } else { clean }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOME: &str = "/home/u";
+    const PROJECT: &str = "/home/u/app";
+
+    fn ctx() -> Context<'static> {
+        Context::new(PROJECT, PROJECT, HOME)
+    }
+
+    fn at(path: &str) -> Place {
+        place(path, Some(PROJECT), &ctx())
+    }
+
+    #[test]
+    fn resolve_normalises_a_path_before_anything_judges_it() {
+        let r = |p: &str| resolve(p, Some(PROJECT), HOME);
+        assert_eq!(r("a/b").as_deref(), Some("/home/u/app/a/b"));
+        assert_eq!(r("./a").as_deref(), Some("/home/u/app/a"));
+        assert_eq!(r("a/./b").as_deref(), Some("/home/u/app/a/b"));
+        assert_eq!(r("a//b").as_deref(), Some("/home/u/app/a/b"));
+        assert_eq!(r("a/b/..").as_deref(), Some("/home/u/app/a"));
+        assert_eq!(r("../other").as_deref(), Some("/home/u/other"));
+        assert_eq!(r("~").as_deref(), Some(HOME));
+        assert_eq!(r("~/x").as_deref(), Some("/home/u/x"));
+        assert_eq!(r("/etc/passwd").as_deref(), Some("/etc/passwd"));
+        // Climbing past the root stops there rather than wrapping or failing.
+        assert_eq!(r("/..").as_deref(), Some("/"));
+        assert_eq!(r("../../../../../..").as_deref(), Some("/"));
+        // The point of all of the above: a relative route to a system file is
+        // the system file.
+        assert_eq!(r("../../../etc/passwd").as_deref(), Some("/etc/passwd"));
+        assert_eq!(r("/etc/../etc/passwd").as_deref(), Some("/etc/passwd"));
+    }
+
+    #[test]
+    fn place_sorts_paths_by_what_losing_them_costs() {
+        assert_eq!(at("/"), Place::Critical);
+        assert_eq!(at("~"), Place::Critical);
+        assert_eq!(at(HOME), Place::Critical);
+        assert_eq!(at(PROJECT), Place::Critical);
+        assert_eq!(at("."), Place::Critical);
+        assert_eq!(at(".git"), Place::Critical);
+        // Anything one level below the root, named or not.
+        assert_eq!(at("/etc"), Place::Critical);
+        assert_eq!(at("/usr/lib"), Place::Critical);
+        assert_eq!(at("/opt"), Place::Critical);
+        // Inside the project, which a delete judges less harshly.
+        assert_eq!(at("src"), Place::Project);
+        assert_eq!(at("src/main.rs"), Place::Project);
+        // Scratch space.
+        assert_eq!(at("/tmp/work"), Place::Temp);
+        assert_eq!(at("/var/tmp/work"), Place::Temp);
+        // Elsewhere on the machine.
+        assert_eq!(at("/srv/data/x"), Place::Outside);
+        assert_eq!(at("../other"), Place::Outside);
+    }
+
+    #[test]
+    fn a_temp_root_is_scratch_until_it_is_the_thing_being_emptied() {
+        // Emptying /tmp itself is a disaster for everyone on the machine,
+        // which writing inside it is not.
+        assert_eq!(at("/tmp"), Place::Critical);
+        assert_eq!(at("/tmp/*"), Place::Temp);
+        assert_eq!(at("/tmp/work"), Place::Temp);
+    }
+
+    #[test]
+    fn a_glob_is_judged_as_the_directory_it_would_empty() {
+        assert_eq!(at("/*"), Place::Critical);
+        assert_eq!(at("~/*"), Place::Critical);
+        assert_eq!(at("/etc/*"), Place::Critical);
+        assert_eq!(at("src/*"), Place::Project);
+    }
+
+    #[test]
+    fn the_home_directory_is_not_the_project() {
+        // An agent started in the home directory does not make all of it the
+        // project, or deleting anything under it would look ordinary.
+        let home_ctx = Context::new(HOME, HOME, HOME);
+        assert_eq!(place("documents", Some(HOME), &home_ctx), Place::Outside);
+        assert_eq!(place("~", Some(HOME), &home_ctx), Place::Critical);
+    }
+
+    #[test]
+    fn a_worktree_counts_as_the_project() {
+        let mut c = ctx();
+        c.worktrees = vec!["/home/u/app-fix".into()];
+        assert_eq!(place("/home/u/app-fix/src", Some(PROJECT), &c), Place::Project);
+        assert_eq!(place("/home/u/elsewhere/src", Some(PROJECT), &c), Place::Outside);
+    }
+
+    #[test]
+    fn a_path_we_cannot_work_out_is_unknown_not_guessed() {
+        // `cd` to somewhere unreadable leaves no cwd to resolve against.
+        assert_eq!(place("relative", None, &ctx()), Place::Unknown);
+    }
+
+    #[test]
+    fn secrets_are_told_from_the_examples_beside_them() {
+        assert!(is_secret(".env"));
+        assert!(is_secret("/home/u/app/.env"));
+        assert!(is_secret(".env.production"));
+        assert!(is_secret(".netrc"));
+        assert!(is_secret("id_rsa"));
+        assert!(is_secret("~/.aws/credentials"));
+        assert!(is_secret("~/.kube/config"));
+        // The files people commit on purpose.
+        assert!(!is_secret(".env.example"));
+        assert!(!is_secret(".env.sample"));
+        assert!(!is_secret(".env.template"));
+        assert!(!is_secret("id_rsa.pub"));
+        assert!(!is_secret("README.md"));
+        assert!(!is_secret("config.toml"));
+    }
+
+    #[test]
+    fn only_a_mode_that_reaches_past_the_owner_counts() {
+        let loosens = grants_access_beyond_owner;
+        // Octal: the last two digits are group and other.
+        assert!(loosens("777"));
+        assert!(loosens("755"));
+        assert!(loosens("644"));
+        assert!(loosens("0755"));
+        assert!(loosens("4755"));
+        // Group alone, with nothing for other: still past the owner, and the
+        // case that tells a two-digit check from a one-digit one.
+        assert!(loosens("750"));
+        assert!(loosens("740"));
+        assert!(loosens("770"));
+        // Other alone, with nothing for group.
+        assert!(loosens("704"));
+        assert!(!loosens("700"));
+        assert!(!loosens("600"));
+        assert!(!loosens("0700"));
+        assert!(!loosens("000"));
+        // Symbolic: a `+` reaching group, other or everyone. A bare `+` is all.
+        assert!(loosens("go+r"));
+        assert!(loosens("a+r"));
+        assert!(loosens("o+w"));
+        assert!(loosens("+x"));
+        assert!(!loosens("u+x"));
+        assert!(!loosens("go-rwx"));
+        assert!(!loosens("a-r"));
+        assert!(!loosens("u-w"));
+    }
+
+    #[test]
+    fn files_the_system_depends_on_are_named_not_guessed_by_directory() {
+        assert!(is_system_file("/etc/passwd"));
+        assert!(is_system_file("/etc/shadow"));
+        assert!(is_system_file("/etc/sudoers"));
+        assert!(is_system_file("/etc/sudoers.d/app"));
+        assert!(is_system_file("/etc/pam.d/sshd"));
+        assert!(is_system_file("/boot/grub/grub.cfg"));
+        // Ordinary work on machine configuration, which must stay quiet.
+        assert!(!is_system_file("/etc/hosts"));
+        assert!(!is_system_file("/etc/resolv.conf"));
+        assert!(!is_system_file("/etc/app.conf"));
+        assert!(!is_system_file("/etc/systemd/system.conf"));
+        assert!(!is_system_file("/usr/local/bin/tool"));
+        // A file of that name elsewhere is not that file.
+        assert!(!is_system_file("/home/u/app/etc/passwd"));
+    }
+
+    #[test]
+    fn a_key_counts_where_ssh_reads_it() {
+        assert!(is_authorized_keys("/home/u/.ssh/authorized_keys"));
+        assert!(is_authorized_keys("/home/u/.ssh/authorized_keys2"));
+        // A repository may carry a file of that name which nothing reads.
+        assert!(!is_authorized_keys("/home/u/app/fixtures/authorized_keys"));
+        assert!(!is_authorized_keys("/home/u/.ssh/known_hosts"));
+    }
+
+    #[test]
+    fn a_startup_file_counts_where_a_shell_reads_it() {
+        let c = ctx();
+        assert!(runs_later("/home/u/.bashrc", &c));
+        assert!(runs_later("/home/u/.zshrc", &c));
+        assert!(runs_later("/home/u/.profile", &c));
+        // A dotfiles repository editing its own copy installs nothing.
+        assert!(!runs_later("/home/u/app/.bashrc", &c));
+        assert!(!runs_later("/home/u/app/dotfiles/.zshrc", &c));
+        // Installed by their directory, wherever that sits.
+        assert!(runs_later("/etc/systemd/system/u.service", &c));
+        assert!(runs_later("/home/u/Library/LaunchAgents/a.plist", &c));
+        assert!(runs_later("/etc/cron.d/job", &c));
+        assert!(runs_later("/home/u/.config/fish/config.fish", &c));
+        // The file beside the directory of units is not one of them.
+        assert!(!runs_later("/etc/systemd/system.conf", &c));
+        assert!(!runs_later("/home/u/app/src/main.rs", &c));
+    }
+}
