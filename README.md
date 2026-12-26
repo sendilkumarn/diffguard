@@ -157,7 +157,7 @@ The crate is `diffguard-lib`; the library it exposes is `diffguard`.
 
 ```toml
 [dependencies]
-diffguard-lib = "0.2"
+diffguard-lib = "0.3"
 ```
 
 ```rust
