@@ -17,6 +17,12 @@
 
 ### Fixed
 
+- An interpreter that shells out defeated every rule. `python3 -c "import os; os.system('rm -rf /')"`
+  was reported only as code we cannot see, which says nothing in quiet or balanced, while plain
+  `rm -rf /` blocks. The command inside `os.system`, `os.popen`, `subprocess.run`, `execSync`,
+  `shell_exec`, `system` and the rest is now read like any other command, in a string or a list of
+  words. Where it is built at run time the command cannot be read, so the call itself is reported
+  as hiding what it runs.
 - A command run through a wrapper was not judged, so `flock /tmp/l rm -rf /`, `strace rm -rf /`,
   `su -c 'rm -rf /'`, `chroot /mnt rm -rf /` and others were reported only as code we cannot see,
   which never blocks in any mode. Now the wrapped command is read: `flock`, `strace`, `ltrace`,

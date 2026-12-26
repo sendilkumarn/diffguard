@@ -128,7 +128,8 @@ outlived their agent.
 ## What it can't do
 
 - **See inside programs.** It reads shell scripts, but not what a Python file, a `Makefile` or a
-  test suite does. Only strict mode asks about those.
+  test suite does. Only strict mode asks about those. It does read a command such code hands back
+  to a shell, as `os.system` and `execSync` do, when that command is written out in full.
 - **Catch everything in a script.** Inside a script file, deletes whose target depends on the
   script's arguments are not reported, since nearly every script would trigger that.
 - **Know every wrapper.** It reads through the common ones, `sudo`, `env`, `timeout`, `xargs`,
