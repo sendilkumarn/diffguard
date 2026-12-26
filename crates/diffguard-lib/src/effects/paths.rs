@@ -145,6 +145,23 @@ pub(crate) fn delete_effect(
     Some(Effect { kind, detail: show(path) })
 }
 
+/// A recursive change of permissions or ownership. Only reported for critical
+/// trees: `chmod -R 755 ./build` is ordinary, `chmod -R 000 /` is not, and
+/// the difference is entirely where it points.
+pub(crate) fn permissions_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {
+    // `place` calls the project critical, which is right for a delete and
+    // wrong here: `chown -R me:me .` is how you take back files a container
+    // left behind, and is nobody's disaster.
+    let resolved = resolve(path, cwd, &ctx.home)?;
+    if resolved == ctx.project || is_under(&resolved, &ctx.project) {
+        return None;
+    }
+    match place(path, cwd, ctx) {
+        Place::Critical => Some(Effect { kind: Kind::PermissionsCritical, detail: show(path) }),
+        _ => None,
+    }
+}
+
 pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {
     if is_guard_file(path, cwd, ctx) {
         return Some(Effect { kind: Kind::GuardTamper, detail: show(path) });

@@ -52,6 +52,9 @@ impl Mode {
             // to a remote server, so it joins the two that always block. It
             // stays overridable, for anyone who installs that way on purpose.
             Kind::DeleteCritical | Kind::Exfiltrate | Kind::RemoteRoot => [Block, Block, Block],
+            // The original modes of a tree are nowhere recorded, so this is as
+            // hard to undo as a delete, and no more intentional.
+            Kind::PermissionsCritical => [Block, Block, Block],
             // Stricter than either half: `read_secret` alone only asks in
             // balanced, and `write_outside` says nothing there at all.
             Kind::SecretOutside => [Ask, Block, Block],

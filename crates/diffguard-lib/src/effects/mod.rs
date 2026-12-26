@@ -26,6 +26,9 @@ pub enum Kind {
     DeleteUnclear,
     InfraDestroy,
     DatabaseDestroy,
+    /// Changing permissions or ownership across a whole critical tree, which
+    /// can break a machine as thoroughly as emptying it.
+    PermissionsCritical,
     ForcePush,
     /// Throwing away git work: `reset --hard`, `clean -f`, `branch -D`.
     GitDiscard,
@@ -65,6 +68,7 @@ impl Kind {
             Kind::DeleteUnclear => "deletes something we can't identify",
             Kind::InfraDestroy => "destroys infrastructure or remote data",
             Kind::DatabaseDestroy => "destroys database contents",
+            Kind::PermissionsCritical => "changes permissions across something critical",
             Kind::ForcePush => "rewrites or deletes remote git history",
             Kind::GitDiscard => "discards git work",
             Kind::ReadSecret => "reads a secrets file",
