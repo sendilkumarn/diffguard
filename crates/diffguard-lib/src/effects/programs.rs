@@ -109,6 +109,11 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
         "sed" if args.iter().any(|a| a.starts_with("-i") || a.starts_with("--in-place")) => {
             operands(&args).iter().skip(1).for_each(|t| sh.write(t));
         }
+        "chmod" | "chown" | "chgrp" if has(&args, 'R', "--recursive") => {
+            // The first operand is the mode, owner or group; the rest are
+            // what it is applied to.
+            operands(&args).iter().skip(1).for_each(|target| sh.permissions(target));
+        }
         "git" => git(sh, &args),
         "eval" => sh.run_here(&args.join(" ")),
         "source" | "." if args.first().is_some_and(|a| a.starts_with(DOWNLOADED)) => {

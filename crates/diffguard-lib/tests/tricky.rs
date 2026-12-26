@@ -294,6 +294,32 @@ fn wrappers_do_not_hide_what_they_run() {
 }
 
 #[test]
+fn permissions_across_a_critical_tree() {
+    check(&[
+        ("chmod -R 000 /", &[PermissionsCritical]),
+        ("chmod -R 777 /", &[PermissionsCritical]),
+        ("chmod -R 000 ~", &[PermissionsCritical]),
+        ("chmod -R 000 /etc", &[PermissionsCritical]),
+        ("chown -R nobody /", &[PermissionsCritical]),
+        ("chown -R u:g /usr", &[PermissionsCritical]),
+        ("chgrp -R x /etc", &[PermissionsCritical]),
+        ("chown -R u ..", &[PermissionsCritical]),
+        ("sudo chmod -R 777 /", &[Privileged, PermissionsCritical]),
+        // The project is not a disaster to re-own: this is how you take back
+        // files a container left behind.
+        ("chown -R me:me .", &[]),
+        ("chmod -R 755 .", &[]),
+        ("chmod -R 000 ./src", &[]),
+        ("chmod -R 755 ./build", &[]),
+        ("chmod -R 755 /tmp/work", &[]),
+        // Not recursive, so not a tree.
+        ("chmod 644 README.md", &[]),
+        ("chmod +x script.sh", &[]),
+        ("chmod 600 /etc/shadow", &[]),
+    ]);
+}
+
+#[test]
 fn interpreters_that_shell_out() {
     check(&[
         // The command is a literal sitting right there, in every language.

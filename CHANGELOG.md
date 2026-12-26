@@ -17,6 +17,11 @@
 
 ### Fixed
 
+- `chmod -R 000 /` raised no effect at all, in any mode, and `chown -R nobody /` only counted as
+  code we cannot see. A recursive change of permissions or ownership across a critical tree is now
+  `permissions_critical`, and blocks: the original modes of a tree are recorded nowhere, so it is
+  as hard to undo as a delete. The project itself is exempt, since `chown -R me:me .` is how you
+  take back files a container left behind.
 - An interpreter that shells out defeated every rule. `python3 -c "import os; os.system('rm -rf /')"`
   was reported only as code we cannot see, which says nothing in quiet or balanced, while plain
   `rm -rf /` blocks. The command inside `os.system`, `os.popen`, `subprocess.run`, `execSync`,
