@@ -98,10 +98,10 @@ A project can add a `.diffguard.toml` with the same `mode` and `[rules]`. It can
 stricter, because it comes with the repository and the repository may not be yours.
 
 Rule names: `delete_critical`, `delete_outside`, `delete_project`, `delete_unclear`,
-`infra_destroy`, `database_destroy`, `permissions_critical`, `force_push`, `git_discard`,
-`read_secret`, `exfiltrate`, `secret_outside`, `remote_code`, `remote_root`, `guard_tamper`,
-`publish`, `privileged`, `write_outside`, `opens_port`, `exposes_port`, `public_access`,
-`opaque`, `unseen_code`.
+`infra_destroy`, `database_destroy`, `permissions_critical`, `write_critical`, `force_push`,
+`git_discard`, `read_secret`, `exfiltrate`, `secret_outside`, `remote_code`, `remote_root`,
+`guard_tamper`, `publish`, `privileged`, `write_outside`, `opens_port`, `exposes_port`,
+`public_access`, `opaque`, `unseen_code`.
 
 A mistake in a rules file blocks everything until it is fixed, rather than being ignored.
 

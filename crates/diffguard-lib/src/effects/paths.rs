@@ -176,6 +176,11 @@ pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Opti
     if path == "-" {
         return None;
     }
+    // Resolved, so that `../../etc/passwd` is seen for what it is.
+    let resolved = resolve(path, cwd, &ctx.home);
+    if is_system_file(resolved.as_deref().unwrap_or(path)) {
+        return Some(Effect { kind: Kind::WriteCritical, detail: show(path) });
+    }
     match place(path, cwd, ctx) {
         Place::Temp | Place::Project => None,
         // Redirecting to an unknown place is too common to call out by itself.
@@ -203,6 +208,31 @@ fn is_guard_file(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
     ]
     .iter()
     .any(|f| full.ends_with(f))
+}
+
+/// Files the system itself depends on, where a write breaks logging in,
+/// booting, or who may become root. Writing to one is not something a project
+/// does by accident, and `write_outside` says nothing about it in balanced.
+///
+/// `/etc/hosts` and `/etc/resolv.conf` are deliberately absent: adding a line
+/// to either is ordinary work, and a rule that asked about it would be noise.
+fn is_system_file(path: &str) -> bool {
+    const FILES: &[&str] = &[
+        "/etc/passwd",
+        "/etc/shadow",
+        "/etc/group",
+        "/etc/gshadow",
+        "/etc/sudoers",
+        "/etc/fstab",
+        "/etc/crontab",
+        "/etc/ssh/sshd_config",
+        "/etc/pam.conf",
+        "/etc/nsswitch.conf",
+    ];
+    FILES.contains(&path)
+        || path.starts_with("/etc/sudoers.d/")
+        || path.starts_with("/etc/pam.d/")
+        || path.starts_with("/boot/")
 }
 
 pub(crate) fn is_secret(path: &str) -> bool {
