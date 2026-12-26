@@ -114,6 +114,24 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
             // what it is applied to.
             operands(&args).iter().skip(1).for_each(|target| sh.permissions(target));
         }
+        // Installing a crontab, from a file or from standard input. `-l`
+        // lists and `-e` opens an editor, neither of which installs anything
+        // here, and `-r` removes rather than installs.
+        "crontab"
+            if !has(&args, 'l', "--list")
+                && !has(&args, 'e', "--edit")
+                && !has(&args, 'r', "--remove") =>
+        {
+            sh.add(Kind::Persists, "crontab");
+        }
+        "systemctl" if operands(&args).first() == Some(&"enable") => {
+            sh.add(Kind::Persists, "systemctl enable");
+        }
+        "launchctl"
+            if matches!(operands(&args).first(), Some(&"load" | &"bootstrap" | &"enable")) =>
+        {
+            sh.add(Kind::Persists, "launchctl load");
+        }
         "git" => git(sh, &args),
         "eval" => sh.run_here(&args.join(" ")),
         "source" | "." if args.first().is_some_and(|a| a.starts_with(DOWNLOADED)) => {

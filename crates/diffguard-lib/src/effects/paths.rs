@@ -176,6 +176,14 @@ pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Opti
     if path == "-" {
         return None;
     }
+    let resolved = resolve(path, cwd, &ctx.home);
+    let target = resolved.as_deref().unwrap_or(path);
+    if is_authorized_keys(target) {
+        return Some(Effect { kind: Kind::GrantsAccess, detail: show(path) });
+    }
+    if runs_later(target, ctx) {
+        return Some(Effect { kind: Kind::Persists, detail: show(path) });
+    }
     match place(path, cwd, ctx) {
         Place::Temp | Place::Project => None,
         // Redirecting to an unknown place is too common to call out by itself.
@@ -203,6 +211,51 @@ fn is_guard_file(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
     ]
     .iter()
     .any(|f| full.ends_with(f))
+}
+
+/// Whoever holds a key listed here can log in as this user, for good. It must
+/// be in an `.ssh` directory: a repository may well carry a file of that name
+/// which nothing reads.
+fn is_authorized_keys(path: &str) -> bool {
+    let name = path.rsplit('/').next().unwrap_or(path);
+    matches!(name, "authorized_keys" | "authorized_keys2") && path.contains("/.ssh/")
+}
+
+/// Files whose contents run later without anybody being asked again: a
+/// shell's startup, a scheduled job, a service, a login item.
+fn runs_later(path: &str, ctx: &Context) -> bool {
+    let (dir, name) = path.rsplit_once('/').unwrap_or(("", path));
+    const STARTUP: &[&str] = &[
+        ".bashrc",
+        ".bash_profile",
+        ".bash_login",
+        ".profile",
+        ".zshrc",
+        ".zshenv",
+        ".zprofile",
+        ".zlogin",
+        "config.fish",
+    ];
+    const UNDER: &[&str] = &[
+        "/etc/systemd/system/",
+        "/lib/systemd/system/",
+        "/usr/lib/systemd/system/",
+        "/.config/systemd/user/",
+        "/Library/LaunchAgents/",
+        "/Library/LaunchDaemons/",
+        "/.config/autostart/",
+        "/etc/cron.d/",
+        "/etc/cron.daily/",
+        "/etc/cron.hourly/",
+        "/etc/cron.weekly/",
+        "/etc/cron.monthly/",
+        "/var/spool/cron/",
+        "/.config/fish/",
+    ];
+    // A startup file counts where a shell will read it, which is the home
+    // directory. A dotfiles repository holding a copy of `.bashrc` is editing
+    // a file, not installing one, and must not be asked about.
+    (STARTUP.contains(&name) && dir == ctx.home) || UNDER.iter().any(|d| path.contains(d))
 }
 
 pub(crate) fn is_secret(path: &str) -> bool {
