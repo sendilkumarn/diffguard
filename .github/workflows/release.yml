@@ -10,32 +10,59 @@ permissions:
 jobs:
   build:
     strategy:
+      # Every target should be attempted: a release that is missing one is
+      # better than a release that is missing all of them.
+      fail-fast: false
       matrix:
         include:
-          - { os: ubuntu-latest, target: x86_64-unknown-linux-musl }
-          - { os: ubuntu-24.04-arm, target: aarch64-unknown-linux-musl }
-          - { os: macos-latest, target: aarch64-apple-darwin }
-          - { os: macos-latest, target: x86_64-apple-darwin }
+          - { os: ubuntu-latest, name: linux-amd64, targets: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, targets: aarch64-unknown-linux-musl }
+          # Both Apple targets on one runner. macos-latest is arm64 and cross
+          # compiles x86_64 in about the same time, and GitHub's hosted arm64
+          # Macs are scarce enough that asking for two runners is how a release
+          # ends up with none: v0.2.0 failed with aarch64-apple-darwin never
+          # acquired, which skipped the release, the binaries and the images.
+          - { os: macos-latest, name: macos, targets: aarch64-apple-darwin x86_64-apple-darwin, optional: true }
     runs-on: ${{ matrix.os }}
+    # A target marked optional must not take the release down with it. The Mac
+    # one is: it depends on GitHub assigning a scarce arm64 runner, and nothing
+    # about that is under our control or says anything about the code. The
+    # release is a draft, and the job can be re-run to add the missing
+    # binaries before it is published.
+    continue-on-error: ${{ matrix.optional || false }}
+    # Guards a hung build. It does not cover a job waiting to be given a
+    # runner, which GitHub times out on its own.
+    timeout-minutes: 30
     env:
-      TARGET: ${{ matrix.target }}
+      TARGETS: ${{ matrix.targets }}
     steps:
       - uses: actions/checkout@v4
       - name: Check that the tag matches the version
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
       - if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y musl-tools
-      - run: rustup toolchain install stable --profile minimal --target "$TARGET" && rustup default stable
-      - run: cargo test --workspace --locked
-      - run: cargo build --release --locked -p diffguard-cli --target "$TARGET"
-      - name: Package
+      - name: Install Rust
         run: |
-          mkdir "diffguard-$TARGET"
-          cp "target/$TARGET/release/diffguard" README.md LICENSE "diffguard-$TARGET/"
-          tar -czf "diffguard-$TARGET.tar.gz" "diffguard-$TARGET"
+          set -euo pipefail
+          flags=""
+          for target in $TARGETS; do flags="$flags --target $target"; done
+          # Word splitting is wanted here: one --target flag per target.
+          # shellcheck disable=SC2086
+          rustup toolchain install stable --profile minimal $flags
+          rustup default stable
+      - run: cargo test --workspace --locked
+      - name: Build and package
+        run: |
+          set -euo pipefail
+          for target in $TARGETS; do
+            cargo build --release --locked -p diffguard-cli --target "$target"
+            mkdir "diffguard-$target"
+            cp "target/$target/release/diffguard" README.md LICENSE "diffguard-$target/"
+            tar -czf "diffguard-$target.tar.gz" "diffguard-$target"
+          done
       - uses: actions/upload-artifact@v4
         with:
-          name: diffguard-${{ matrix.target }}
+          name: tarballs-${{ matrix.name }}
           path: diffguard-*.tar.gz
 
   publish:
@@ -50,6 +77,24 @@ jobs:
           merge-multiple: true
           path: dist
       - run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
+      # An optional target may be absent. Say so plainly here, so that an
+      # incomplete draft is not published by accident.
+      - name: Report which targets made it
+        run: |
+          set -euo pipefail
+          missing=0
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
+                        aarch64-apple-darwin x86_64-apple-darwin; do
+            if [ -f "dist/diffguard-$target.tar.gz" ]; then
+              echo "  present: $target"
+            else
+              echo "  MISSING: $target"
+              missing=1
+            fi
+          done
+          if [ "$missing" = 1 ]; then
+            echo "::warning::This draft release is missing binaries. Re-run the build job before publishing it."
+          fi
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -101,7 +146,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
-          pattern: diffguard-*-unknown-linux-musl
+          pattern: tarballs-linux-*
           merge-multiple: true
           path: dist
       - name: Extract Linux binaries
