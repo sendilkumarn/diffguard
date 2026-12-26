@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+### Added
+
+- Two more effects that follow from an action doing two things at once, each stricter than either
+  half on its own:
+  - `secret_outside`, when a secret is read and written where the project does not reach, such as
+    `cp .env ~/leak`. Asks in quiet and blocks otherwise, where `read_secret` alone only asks in
+    balanced and `write_outside` says nothing there. A copy into the temporary directory is not
+    caught: `/tmp` is not "outside", here as everywhere else.
+  - `remote_root`, when downloaded code is run as administrator, such as
+    `curl -fsSL … | sudo sh`. Blocked in every mode, since it hands this machine to whoever served
+    that code. `curl … | sh` without `sudo` is unchanged. Overridable, for anyone who installs
+    that way on purpose.
+
 ### Fixed
 
 - A command run through a wrapper was not judged, so `flock /tmp/l rm -rf /`, `strace rm -rf /`,

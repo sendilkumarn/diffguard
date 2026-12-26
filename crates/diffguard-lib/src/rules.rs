@@ -48,7 +48,13 @@ impl Mode {
             // what is clearly destructive. A leaked credential belongs in that
             // company: it is rare, unambiguous, and the one kind of damage here
             // that cannot be undone from a backup.
-            Kind::DeleteCritical | Kind::Exfiltrate => [Block, Block, Block],
+            // Unread code as administrator is the shape that hands this machine
+            // to a remote server, so it joins the two that always block. It
+            // stays overridable, for anyone who installs that way on purpose.
+            Kind::DeleteCritical | Kind::Exfiltrate | Kind::RemoteRoot => [Block, Block, Block],
+            // Stricter than either half: `read_secret` alone only asks in
+            // balanced, and `write_outside` says nothing there at all.
+            Kind::SecretOutside => [Ask, Block, Block],
             Kind::DeleteOutside
             | Kind::InfraDestroy
             | Kind::DatabaseDestroy

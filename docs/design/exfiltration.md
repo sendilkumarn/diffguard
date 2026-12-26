@@ -284,13 +284,16 @@ No new dependency, no I/O, no change to `Context`, and the core stays pure.
 
 ## Afterwards
 
-The machinery generalizes, and two more pairs look worth having once the first
-is proven:
+Both of these are now built, on the same machinery:
 
-- `ReadSecret` + `WriteOutside` → copying `.env` to `/tmp` or the home
-  directory, which is how a secret escapes a project before it escapes the
-  machine.
-- `RemoteCode` + `Privileged` → `curl … | sudo sh`, currently two separate
-  `Ask`s in balanced mode when the combination deserves worse.
+- `ReadSecret` + `WriteOutside` → `SecretOutside`, how a secret escapes a
+  project before it escapes the machine. `[Ask, Block, Block]`.
+- `RemoteCode` + `Privileged` → `RemoteRoot`, `curl … | sudo sh`. Blocks
+  everywhere; `curl … | sh` is unchanged.
 
-Both wait until the first has run in anger and the false-positive rate is known.
+This section first said the former would catch "copying `.env` to `/tmp` or
+the home directory". The `/tmp` half was wrong: the temporary directory is
+deliberately not "outside" anywhere in the tool, so `cp .env /tmp/x` raises no
+`WriteOutside` and the pair cannot form. Probing before writing the code is
+what caught it. Whether a secret in a shared temp directory deserves its own
+effect is a real question, and a separate one from this pair.

@@ -32,8 +32,13 @@ pub enum Kind {
     ReadSecret,
     /// Reading a secret and sending it off this machine in one action.
     Exfiltrate,
+    /// Reading a secret and writing it somewhere the project does not reach.
+    SecretOutside,
     /// Downloading code and running it unread.
     RemoteCode,
+    /// Running downloaded code as administrator, which hands this machine to
+    /// whoever served it.
+    RemoteRoot,
     /// Changing the files that configure the guard or the agent's permissions.
     GuardTamper,
     Publish,
@@ -64,7 +69,9 @@ impl Kind {
             Kind::GitDiscard => "discards git work",
             Kind::ReadSecret => "reads a secrets file",
             Kind::Exfiltrate => "sends a secret off this machine",
+            Kind::SecretOutside => "copies a secret out of the project",
             Kind::RemoteCode => "runs downloaded code unread",
+            Kind::RemoteRoot => "runs downloaded code as administrator",
             Kind::GuardTamper => "changes agent or guard permissions",
             Kind::Publish => "publishes something",
             Kind::Privileged => "runs as administrator",
@@ -169,12 +176,36 @@ pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
 /// stays a matter of what to do about an effect, not which effects there are.
 pub(crate) fn combinations(effects: &[Effect], signals: &[Signal]) -> Vec<Effect> {
     let mut out = Vec::new();
-    let secret = effects.iter().find(|e| e.kind == Kind::ReadSecret);
-    let send = signals.iter().find(|s| s.kind == SignalKind::SendsData);
-    if let (Some(secret), Some(send)) = (secret, send) {
+    let of = |kind| effects.iter().find(move |e| e.kind == kind);
+    let secret = of(Kind::ReadSecret);
+
+    // Read a secret and send it: the secret has left the machine.
+    if let (Some(secret), Some(send)) =
+        (secret, signals.iter().find(|s| s.kind == SignalKind::SendsData))
+    {
         out.push(Effect {
             kind: Kind::Exfiltrate,
             detail: format!("{} to {}", secret.detail, send.detail),
+        });
+    }
+
+    // Read a secret and write it where the project does not reach: how a
+    // secret escapes a project before it escapes the machine. The temporary
+    // directory is not "outside", here as everywhere else, so a copy into it
+    // is not caught.
+    if let (Some(secret), Some(written)) = (secret, of(Kind::WriteOutside)) {
+        out.push(Effect {
+            kind: Kind::SecretOutside,
+            detail: format!("{} to {}", secret.detail, written.detail),
+        });
+    }
+
+    // Unread code, as administrator. Either alone is a question; together they
+    // give whoever served that code this whole machine.
+    if let (Some(code), Some(privileged)) = (of(Kind::RemoteCode), of(Kind::Privileged)) {
+        out.push(Effect {
+            kind: Kind::RemoteRoot,
+            detail: format!("{} by {}", code.detail, privileged.detail),
         });
     }
     out
