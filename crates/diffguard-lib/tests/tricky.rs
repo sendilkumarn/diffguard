@@ -345,6 +345,34 @@ fn git_refs_and_the_reflog() {
 }
 
 #[test]
+fn files_the_system_depends_on() {
+    check(&[
+        ("echo \"\" > /etc/passwd", &[WriteCritical]),
+        ("> /etc/passwd", &[WriteCritical]),
+        ("truncate -s 0 /etc/passwd", &[WriteCritical]),
+        ("cp bad /etc/shadow", &[WriteCritical]),
+        ("tee /etc/sudoers", &[WriteCritical]),
+        ("echo x >> /etc/sudoers.d/app", &[WriteCritical]),
+        ("cat x > /boot/grub/grub.cfg", &[WriteCritical]),
+        ("sudo tee /etc/ssh/sshd_config", &[Privileged, WriteCritical]),
+        // Resolved first, so a way round by relative path is not one.
+        ("cp x ../../../etc/passwd", &[WriteCritical]),
+        ("cp x /etc/../etc/passwd", &[WriteCritical]),
+        ("cp x /etc/sudoers.d/../sudoers", &[WriteCritical]),
+        // Ordinary work on machine configuration stays as it was: adding a
+        // line to either of these is normal, so neither is on the list.
+        ("echo \"1.2.3.4 host\" >> /etc/hosts", &[WriteOutside]),
+        ("echo nameserver 1.1.1.1 > /etc/resolv.conf", &[WriteOutside]),
+        ("sudo cp app.conf /etc/app.conf", &[Privileged, WriteOutside]),
+        ("cp x /usr/local/bin/tool", &[WriteOutside]),
+        // Reading one is not writing it.
+        ("cat /etc/passwd", &[]),
+        ("grep root /etc/passwd", &[]),
+        ("cp /etc/passwd ./backup", &[]),
+    ]);
+}
+
+#[test]
 fn interpreters_that_shell_out() {
     check(&[
         // The command is a literal sitting right there, in every language.

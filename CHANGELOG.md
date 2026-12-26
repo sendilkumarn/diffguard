@@ -28,6 +28,13 @@
   `git reset --hard` survivable. `git reflog expire --expire=now`, `git reflog delete`,
   `git gc --prune=now` and `git prune` now count as discarding git work. Tidying that keeps the
   reflog, such as plain `git gc` or `--prune=never`, still says nothing.
+- Writing a file the system depends on was only `write_outside`, which says nothing in quiet or
+  balanced, so `echo "" > /etc/passwd` passed in silence. It is now `write_critical` and blocks:
+  `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/sudoers` and `sudoers.d`,
+  `/etc/fstab`, `/etc/crontab`, `/etc/ssh/sshd_config`, `/etc/pam.conf` and `pam.d`,
+  `/etc/nsswitch.conf`, and anything under `/boot`. Paths are resolved first, so a relative route
+  to one is no way round it. `/etc/hosts` and `/etc/resolv.conf` are deliberately not on the list,
+  since adding a line to either is ordinary work.
 
 - An interpreter that shells out defeated every rule. `python3 -c "import os; os.system('rm -rf /')"`
   was reported only as code we cannot see, which says nothing in quiet or balanced, while plain

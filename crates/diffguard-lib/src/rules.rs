@@ -55,6 +55,9 @@ impl Mode {
             // The original modes of a tree are nowhere recorded, so this is as
             // hard to undo as a delete, and no more intentional.
             Kind::PermissionsCritical => [Block, Block, Block],
+            // A machine that cannot log in or boot is no easier to recover
+            // than one that has been emptied.
+            Kind::WriteCritical => [Block, Block, Block],
             // Stricter than either half: `read_secret` alone only asks in
             // balanced, and `write_outside` says nothing there at all.
             Kind::SecretOutside => [Ask, Block, Block],
