@@ -829,6 +829,15 @@ fn destroys_data(sql: &str) -> Option<&'static str> {
         ("flushall", "FLUSHALL"),
         ("flushdb", "FLUSHDB"),
         ("dropdatabase(", "dropDatabase()"),
+        // MongoDB, which is not SQL. `db.users.drop()` is TRUNCATE; an empty
+        // filter is DELETE without WHERE, and a filter that selects something
+        // is left alone for the same reason one with a WHERE is.
+        (".drop(", "drop()"),
+        ("dropindexes(", "dropIndexes()"),
+        (".deletemany({})", "deleteMany({})"),
+        (".deletemany( {} )", "deleteMany({})"),
+        (".remove({})", "remove({})"),
+        (".remove( {} )", "remove({})"),
     ] {
         if sql.contains(needle) {
             return Some(name);
@@ -909,6 +918,20 @@ fn tool(sh: &mut Shell, name: &str, args: &[&str]) {
     };
     if publishes {
         sh.add(Kind::Publish, format!("{name} {sub}"));
+        return;
+    }
+    // Taking a package back breaks whoever already depends on it, and cannot
+    // be undone: the version is spent either way. Judged as destroying what is
+    // published, which is what it does, rather than as publishing.
+    let unpublishes = match name {
+        "npm" | "pnpm" | "yarn" => sub == "unpublish",
+        "cargo" => sub == "yank" && !args.contains(&"--undo"),
+        "gem" => sub == "yank",
+        "pip" | "twine" => false,
+        _ => false,
+    };
+    if unpublishes {
+        sh.add(Kind::InfraDestroy, format!("{name} {sub}"));
         return;
     }
     if (any(&["migrate"]) && any(&["reset"])) || any(&["db:drop", "db:reset"]) {
