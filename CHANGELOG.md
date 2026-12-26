@@ -1,11 +1,32 @@
 # Changelog
 
-## Unreleased
+## 0.2.0 (2026-12-26)
 
-- The judging engine is now published separately as `diffguard-lib`, so it can be used as a
-  library. The crate is `diffguard-lib`; the library it exposes is still `diffguard`, and the
-  command is still `diffguard` from `diffguard-cli`.
-- `clap` is now optional in the library, behind a `clap` feature.
+Same code as 0.1.0, which reached crates.io earlier the same day. The notes below cover the
+library split, which landed in both; 0.2.0 exists because the split was published before these
+notes and the version references in the README were written.
+
+### Added
+
+- The judging engine is published separately as [`diffguard-lib`](https://crates.io/crates/diffguard-lib),
+  so it can be used as a library. The crate is `diffguard-lib`; the library it exposes is still
+  `diffguard`, so `use diffguard::...` is unchanged. The command stays `diffguard`, from
+  [`diffguard-cli`](https://crates.io/crates/diffguard-cli).
+- A `clap` feature on the library, which derives `ValueEnum` for `Mode`. Off by default.
+- A `cargo publish` step in the release workflow, which had never existed.
+
+### Changed
+
+- The package is now a Cargo workspace: the engine in `crates/diffguard-lib`, the command in
+  `crates/diffguard-cli`. No public API moved.
+- `clap` is no longer a hard dependency of the library. A default `diffguard-lib` build does not
+  pull it in.
+- macOS CI no longer fails the build when GitHub never assigns it a runner.
+
+### Fixed
+
+- The README example called a `Rules::for_mode` that does not exist, and claimed `rm -rf ./data`
+  is blocked in quiet mode when it is not. The example is now a doctest, so it cannot drift again.
 
 ## 0.1.0 (2026-12-25)
 
