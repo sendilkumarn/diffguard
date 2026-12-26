@@ -111,8 +111,12 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
         }
         "chmod" | "chown" | "chgrp" if has(&args, 'R', "--recursive") => {
             // The first operand is the mode, owner or group; the rest are
-            // what it is applied to.
-            operands(&args).iter().skip(1).for_each(|target| sh.permissions(target));
+            // what it is applied to. Taking ownership away counts as opening
+            // something up however it is spelled, since there is no mode to read.
+            let ops = operands(&args);
+            let loosens = name != "chmod"
+                || ops.first().is_some_and(|m| paths::grants_access_beyond_owner(m));
+            ops.iter().skip(1).for_each(|target| sh.permissions(target, loosens));
         }
         "git" => git(sh, &args),
         "eval" => sh.run_here(&args.join(" ")),

@@ -148,7 +148,12 @@ pub(crate) fn delete_effect(
 /// A recursive change of permissions or ownership. Only reported for critical
 /// trees: `chmod -R 755 ./build` is ordinary, `chmod -R 000 /` is not, and
 /// the difference is entirely where it points.
-pub(crate) fn permissions_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {
+pub(crate) fn permissions_effect(
+    path: &str,
+    loosens: bool,
+    cwd: Option<&str>,
+    ctx: &Context,
+) -> Option<Effect> {
     // `place` calls the project critical, which is right for a delete and
     // wrong here: `chown -R me:me .` is how you take back files a container
     // left behind, and is nobody's disaster.
@@ -156,10 +161,39 @@ pub(crate) fn permissions_effect(path: &str, cwd: Option<&str>, ctx: &Context) -
     if resolved == ctx.project || is_under(&resolved, &ctx.project) {
         return None;
     }
+    // A directory of credentials is critical whatever `place` makes of it:
+    // `chmod -R 777 ~/.ssh` is how private keys become everybody's, and
+    // ~/.ssh is merely "outside" by the ordinary reckoning.
+    // Only a change that opens one up: `chmod -R 700 ~/.ssh` is the advice
+    // people are given, not a mistake, and must not be in the way of it.
+    if loosens && holds_credentials(&resolved) {
+        return Some(Effect { kind: Kind::PermissionsCritical, detail: show(path) });
+    }
     match place(path, cwd, ctx) {
         Place::Critical => Some(Effect { kind: Kind::PermissionsCritical, detail: show(path) }),
         _ => None,
     }
+}
+
+/// Whether a `chmod` mode hands access to anyone but the owner. A tightening
+/// is not a mistake, so it is not worth a word.
+pub(crate) fn grants_access_beyond_owner(mode: &str) -> bool {
+    if !mode.is_empty() && mode.chars().all(|c| c.is_ascii_digit()) {
+        // Octal: the last two digits are group and other.
+        return mode.chars().rev().take(2).any(|c| c != '0');
+    }
+    // Symbolic: a `+` reaching group, other, or everyone. A bare `+` means all.
+    match mode.split_once('+') {
+        Some((who, _)) => who.is_empty() || who.contains(['g', 'o', 'a']),
+        None => false,
+    }
+}
+
+/// Directories whose whole point is that only their owner can read them.
+fn holds_credentials(path: &str) -> bool {
+    const DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gh"];
+    let path = path.trim_end_matches('/');
+    DIRS.iter().any(|d| path.ends_with(&format!("/{d}")))
 }
 
 pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {

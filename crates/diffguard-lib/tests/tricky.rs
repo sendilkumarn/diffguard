@@ -312,6 +312,25 @@ fn permissions_across_a_critical_tree() {
         ("chmod -R 000 ./src", &[]),
         ("chmod -R 755 ./build", &[]),
         ("chmod -R 755 /tmp/work", &[]),
+        // A directory of credentials, opened up. `place` calls ~/.ssh merely
+        // outside, but private keys everyone can read are nobody's intention.
+        ("chmod -R 777 ~/.ssh", &[PermissionsCritical]),
+        ("chmod -R 755 ~/.gnupg", &[PermissionsCritical]),
+        ("chmod -R 777 ~/.kube", &[PermissionsCritical]),
+        ("chmod -R go+r ~/.ssh", &[PermissionsCritical]),
+        ("chmod -R a+r ~/.gnupg", &[PermissionsCritical]),
+        ("chmod -R +x ~/.ssh", &[PermissionsCritical]),
+        ("chown -R u ~/.aws", &[PermissionsCritical]),
+        ("chgrp -R staff ~/.ssh", &[PermissionsCritical]),
+        // Tightening one is the advice people are given, not a mistake.
+        ("chmod -R 700 ~/.ssh", &[]),
+        ("chmod -R 0700 ~/.ssh", &[]),
+        ("chmod -R 600 ~/.aws", &[]),
+        ("chmod -R go-rwx ~/.ssh", &[]),
+        ("chmod -R u+x ~/.ssh", &[]),
+        ("chmod -R 755 ~/projects", &[]),
+        // A critical tree is a disaster either way, tightened included.
+        ("chmod -R 700 /", &[PermissionsCritical]),
         // Not recursive, so not a tree.
         ("chmod 644 README.md", &[]),
         ("chmod +x script.sh", &[]),
