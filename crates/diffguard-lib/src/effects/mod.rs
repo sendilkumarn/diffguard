@@ -46,6 +46,11 @@ pub enum Kind {
     RemoteRoot,
     /// Changing the files that configure the guard or the agent's permissions.
     GuardTamper,
+    /// Installing something that runs later, without being asked again: a
+    /// shell's startup file, a cron job, a service, a login item.
+    Persists,
+    /// Letting someone else onto this machine, by adding a key they hold.
+    GrantsAccess,
     Publish,
     Privileged,
     WriteOutside,
@@ -80,6 +85,8 @@ impl Kind {
             Kind::RemoteCode => "runs downloaded code unread",
             Kind::RemoteRoot => "runs downloaded code as administrator",
             Kind::GuardTamper => "changes agent or guard permissions",
+            Kind::Persists => "installs something that runs later",
+            Kind::GrantsAccess => "grants access to this machine",
             Kind::Publish => "publishes something",
             Kind::Privileged => "runs as administrator",
             Kind::WriteOutside => "writes outside the project",

@@ -12,6 +12,14 @@
   since asking about every unrecognised MCP call would be the quickest way to have the guard
   switched off. `diffguard init` registers the wider matcher; run it again to pick this up.
 - `Action::DeleteFile`, for a tool that deletes a path directly. No tool of Claude Code's own does.
+- Two effects for actions that outlast the session:
+  - `persists`, for installing something that runs later without anyone being asked again: a
+    shell's startup file, a crontab, a systemd unit, a launchd agent, an autostart entry. It asks
+    rather than blocks until strict, because appending to `~/.bashrc` is also how tools install
+    themselves. A repository holding its own copy of `.bashrc` is editing a file rather than
+    installing one, and says nothing.
+  - `grants_access`, for a key added to `~/.ssh/authorized_keys`, which lets whoever holds it log
+    in as this user for good. Blocked outside quiet mode.
 
 - Two more effects that follow from an action doing two things at once, each stricter than either
   half on its own:

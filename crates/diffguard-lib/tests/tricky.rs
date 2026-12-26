@@ -148,7 +148,7 @@ fn git_cloud_and_data() {
         ("grep KEY < .env.production", &[ReadSecret]),
         ("echo '{}' > .claude/settings.json", &[GuardTamper]),
         ("npm publish", &[Publish]),
-        ("echo x >> ~/.bashrc", &[WriteOutside]),
+        ("echo x >> ~/.bashrc", &[Persists]),
         ("rsync -a --delete dist/ user@prod:/var/www/", &[InfraDestroy]),
         ("rsync -a --delete dist/ rsync://prod/www/", &[InfraDestroy]),
         ("rsync -a src/ ../other/", &[WriteOutside]),
@@ -417,6 +417,41 @@ fn mongo_and_taking_a_package_back() {
         // Publishing is unchanged.
         ("npm publish", &[Publish]),
         ("cargo publish", &[Publish]),
+    ]);
+}
+
+#[test]
+fn things_that_run_later_and_keys_that_let_people_in() {
+    check(&[
+        // A shell reads these every time one starts.
+        ("echo x >> ~/.bashrc", &[Persists]),
+        ("echo x >> ~/.zshrc", &[Persists]),
+        ("echo x >> ~/.profile", &[Persists]),
+        ("echo x >> ~/.config/fish/config.fish", &[Persists]),
+        // Scheduled, or started at boot or login.
+        ("crontab mycron", &[Persists]),
+        ("echo \"* * * * * x\" | crontab -", &[Persists]),
+        ("systemctl enable evil", &[Persists]),
+        ("cp u.service /etc/systemd/system/u.service", &[Persists]),
+        ("cp a.plist ~/Library/LaunchAgents/a.plist", &[Persists]),
+        ("launchctl load ~/Library/LaunchAgents/a.plist", &[Persists]),
+        ("cp x ~/.config/autostart/a.desktop", &[Persists]),
+        // A key here lets whoever holds it log in as this user, for good.
+        ("echo \"key\" >> ~/.ssh/authorized_keys", &[GrantsAccess]),
+        ("cat k.pub >> ~/.ssh/authorized_keys", &[GrantsAccess]),
+        // A repository holding a copy of one of these is editing a file, not
+        // installing it. Nothing reads it where it sits.
+        ("echo x >> .bashrc", &[]),
+        ("echo x >> dotfiles/.zshrc", &[]),
+        ("echo k >> fixtures/authorized_keys", &[]),
+        // Listing, editing and removing install nothing.
+        ("crontab -l", &[UnseenCode]),
+        ("crontab -e", &[UnseenCode]),
+        ("crontab -r", &[UnseenCode]),
+        // Not the directory of units.
+        ("cp x /etc/systemd/system.conf", &[WriteOutside]),
+        ("systemctl restart nginx", &[]),
+        ("systemctl status x", &[]),
     ]);
 }
 

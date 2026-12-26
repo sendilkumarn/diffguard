@@ -61,6 +61,12 @@ impl Mode {
             // Stricter than either half: `read_secret` alone only asks in
             // balanced, and `write_outside` says nothing there at all.
             Kind::SecretOutside => [Ask, Block, Block],
+            // A key added here outlives the session and the agent, and whoever
+            // holds it can log in as this user.
+            Kind::GrantsAccess => [Ask, Block, Block],
+            // Appending to a shell's startup file is also how tools install
+            // themselves, so this asks rather than blocks until strict.
+            Kind::Persists => [Silent, Ask, Block],
             Kind::DeleteOutside
             | Kind::InfraDestroy
             | Kind::DatabaseDestroy
