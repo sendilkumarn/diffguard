@@ -3,6 +3,15 @@
 //! `adapters` produce an [`Action`], `effects` works out what it would do, and
 //! [`decide`] applies the rules. That path never touches files, network or
 //! clock itself: anything it needs from disk arrives through [`Context`].
+//!
+//! ```
+//! use diffguard::{Action, Context, Mode, Rules, Verdict, decide};
+//!
+//! let action = Action::Shell { command: "rm -rf /".into() };
+//! let ctx = Context::new("/home/u/app", "/home/u/app", "/home/u");
+//! let decision = decide(&action, &ctx, &Rules::from_mode(Mode::Quiet));
+//! assert_eq!(decision.verdict, Verdict::Block);
+//! ```
 
 #[cfg(not(unix))]
 compile_error!("diffguard needs Linux or macOS");

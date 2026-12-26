@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- The judging engine is now published separately as `diffguard-lib`, so it can be used as a
+  library. The crate is `diffguard-lib`; the library it exposes is still `diffguard`, and the
+  command is still `diffguard` from `diffguard-cli`.
+- `clap` is now optional in the library, behind a `clap` feature.
+
 ## 0.1.0 (2026-12-25)
 
 - `scan` finds risky actions in past Claude Code sessions

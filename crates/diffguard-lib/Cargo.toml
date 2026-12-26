@@ -1,0 +1,31 @@
+[package]
+name = "diffguard-lib"
+description = "Judges what an agent's action would do, rather than how its text looks"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "README.md"
+keywords = ["claude", "agents", "security", "guardrails", "hooks"]
+categories = ["development-tools", "parser-implementations"]
+
+[lib]
+name = "diffguard"
+path = "src/lib.rs"
+
+[features]
+default = []
+# Derives `clap::ValueEnum` for `Mode`, for callers that take it as a flag.
+clap = ["dep:clap"]
+
+[dependencies]
+clap = { workspace = true, optional = true }
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+tree-sitter.workspace = true
+tree-sitter-bash.workspace = true
+
+[lints]
+workspace = true
