@@ -44,7 +44,11 @@ impl Mode {
     pub fn verdict(self, kind: Kind) -> Verdict {
         use Verdict::{Ask, Block, Silent};
         let [quiet, balanced, strict] = match kind {
-            Kind::DeleteCritical => [Block, Block, Block],
+            // Blocked even in quiet mode, which otherwise interrupts only for
+            // what is clearly destructive. A leaked credential belongs in that
+            // company: it is rare, unambiguous, and the one kind of damage here
+            // that cannot be undone from a backup.
+            Kind::DeleteCritical | Kind::Exfiltrate => [Block, Block, Block],
             Kind::DeleteOutside
             | Kind::InfraDestroy
             | Kind::DatabaseDestroy

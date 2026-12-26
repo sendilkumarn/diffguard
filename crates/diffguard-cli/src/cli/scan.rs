@@ -61,7 +61,10 @@ pub fn run(mode: Option<Mode>, path: Option<PathBuf>, examples: usize) -> Result
 /// Judge a past action using only what its own session had established. The
 /// disk is not consulted: files there may have changed since.
 fn replay(r: &Recorded, session: &mut Session, home: &str) -> Vec<Effect> {
-    let Analysis { effects, written, worktrees } = {
+    // `signals` is ignored on purpose: `analyze` has already folded it into
+    // `effects`, and naming it keeps this exhaustive, so a later field is a
+    // compile error here rather than a silent omission.
+    let Analysis { effects, written, worktrees, signals: _ } = {
         let read_script = |path: &str| session.scripts.get(path).cloned().flatten();
         let mut ctx = Context::new(&r.cwd, &r.project, home);
         ctx.worktrees = session.worktrees.clone();

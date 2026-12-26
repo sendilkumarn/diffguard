@@ -1,5 +1,19 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- Catches exfiltration: an action that both reads a secret and sends data off this machine is
+  blocked in every mode, as `exfiltrate`. Either half alone is judged as before, since both are
+  ordinary on their own. Reading a secret and sending it in two separate commands is not caught,
+  and will not be: judging deliberately remembers nothing.
+
+### Fixed
+
+- A secret named after an `=` was missed, so `curl --data=@.env` and `curl -F file=@.env` were
+  not seen as reading `.env`. Only a leading `@` was stripped.
+
 ## 0.2.0 (2026-12-26)
 
 Same code as 0.1.0, which reached crates.io earlier the same day. The notes below cover the

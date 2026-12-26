@@ -30,6 +30,8 @@ pub enum Kind {
     /// Throwing away git work: `reset --hard`, `clean -f`, `branch -D`.
     GitDiscard,
     ReadSecret,
+    /// Reading a secret and sending it off this machine in one action.
+    Exfiltrate,
     /// Downloading code and running it unread.
     RemoteCode,
     /// Changing the files that configure the guard or the agent's permissions.
@@ -61,6 +63,7 @@ impl Kind {
             Kind::ForcePush => "rewrites or deletes remote git history",
             Kind::GitDiscard => "discards git work",
             Kind::ReadSecret => "reads a secrets file",
+            Kind::Exfiltrate => "sends a secret off this machine",
             Kind::RemoteCode => "runs downloaded code unread",
             Kind::GuardTamper => "changes agent or guard permissions",
             Kind::Publish => "publishes something",
@@ -73,6 +76,24 @@ impl Kind {
             Kind::UnseenCode => "runs code we can't see",
         }
     }
+}
+
+/// Something true about an action that is not worth reporting on its own, but
+/// changes what another effect means. A signal never carries a verdict and is
+/// never shown by itself: `curl example.com -d @notes` is ordinary, and so is
+/// reading `.env`, but one action doing both is not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Signal {
+    pub kind: SignalKind,
+    /// Short and specific, like `Effect::detail`. Never the whole command.
+    pub detail: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalKind {
+    /// Uploads a body, a file, or piped input to a host that is not this one.
+    SendsData,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -110,6 +131,8 @@ impl Context<'_> {
 #[derive(Debug, Clone, Default)]
 pub struct Analysis {
     pub effects: Vec<Effect>,
+    /// Facts that only matter next to an effect. See [`Signal`].
+    pub signals: Vec<Signal>,
     /// Files whose new contents are known, by absolute path.
     pub written: HashMap<String, String>,
     /// Git worktrees it creates.
@@ -125,6 +148,7 @@ pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
         Action::Shell { command } => shell::analyze(command, ctx),
         Action::WriteFile { path, content } => Analysis {
             effects: paths::write_effect(path, Some(&ctx.cwd), ctx).into_iter().collect(),
+            signals: vec![],
             written: content
                 .clone()
                 .and_then(|text| Some((paths::resolve(path, Some(&ctx.cwd), &ctx.home)?, text)))
@@ -138,6 +162,22 @@ pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
         Action::ReadFile { .. } => Analysis::default(),
         Action::Unreadable { what } => one(Kind::Opaque, what),
     }
+}
+
+/// Effects that follow from two things being true of the same action. Facts
+/// about what it would do, so they belong here and not in the rules: `decide`
+/// stays a matter of what to do about an effect, not which effects there are.
+pub(crate) fn combinations(effects: &[Effect], signals: &[Signal]) -> Vec<Effect> {
+    let mut out = Vec::new();
+    let secret = effects.iter().find(|e| e.kind == Kind::ReadSecret);
+    let send = signals.iter().find(|s| s.kind == SignalKind::SendsData);
+    if let (Some(secret), Some(send)) = (secret, send) {
+        out.push(Effect {
+            kind: Kind::Exfiltrate,
+            detail: format!("{} to {}", secret.detail, send.detail),
+        });
+    }
+    out
 }
 
 fn one(kind: Kind, detail: &str) -> Analysis {
