@@ -133,6 +133,29 @@ outlived their agent.
 - **Stop something determined.** A program can do anything its user can. For real protection, also
   give agents limited credentials, use a sandbox, and keep backups they can't reach.
 
+## Use it as a library
+
+The judging engine is published separately as
+[`diffguard-lib`](https://crates.io/crates/diffguard-lib), for building your own guard or hook.
+The crate is `diffguard-lib`; the library it exposes is `diffguard`.
+
+```toml
+[dependencies]
+diffguard-lib = "0.1"
+```
+
+```rust
+use diffguard::{Action, Context, Mode, Rules, Verdict, decide};
+
+let action = Action::Shell { command: "rm -rf /".into() };
+let ctx = Context::new("/home/u/app", "/home/u/app", "/home/u");
+let decision = decide(&action, &ctx, &Rules::from_mode(Mode::Quiet));
+assert_eq!(decision.verdict, Verdict::Block);
+```
+
+It never touches files, network or clock itself: anything it needs from disk arrives through
+`Context`.
+
 ## Privacy
 
 `~/.local/state/diffguard/decisions.jsonl` records what was asked about or blocked: the kind of

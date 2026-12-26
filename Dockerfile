@@ -4,8 +4,8 @@ FROM rust:1-alpine AS builder
 RUN apk add --no-cache gcc musl-dev
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
-COPY src ./src
-RUN RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked
+COPY crates ./crates
+RUN RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked -p diffguard-cli
 
 FROM scratch AS prebuilt
 ARG TARGETARCH

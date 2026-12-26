@@ -134,9 +134,19 @@ name = "diffguard-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "diffguard-lib",
  "serde",
  "serde_json",
  "tempfile",
+]
+
+[[package]]
+name = "diffguard-lib"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "serde",
+ "serde_json",
  "toml",
  "tree-sitter",
  "tree-sitter-bash",

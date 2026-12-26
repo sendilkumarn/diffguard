@@ -18,20 +18,24 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
-    continue-on-error: ${{ matrix.os == 'macos-latest' && github.event_name == 'pull_request' }}
+    # macOS is experimental until it has run on a Mac, and GitHub's hosted
+    # arm64 Macs often never pick the job up at all. Don't let their capacity
+    # decide whether main is green.
+    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install stable --profile minimal --component clippy,rustfmt && rustup default stable
-      - run: cargo fmt --check
-      - run: cargo clippy --locked --all-targets -- -D warnings
-      - run: cargo test --locked
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --locked --all-targets -- -D warnings
+      - run: cargo test --workspace --locked
 
   oldest-rust:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install 1.90 --profile minimal
-      - run: cargo +1.90 test --locked
+      - run: cargo +1.90 test --workspace --locked
 
   dependencies:
     runs-on: ubuntu-latest

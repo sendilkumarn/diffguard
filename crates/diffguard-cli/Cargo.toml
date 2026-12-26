@@ -1,0 +1,28 @@
+[package]
+name = "diffguard-cli"
+description = "Catches common dangerous actions by coding agents before they run"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["claude", "agents", "security", "guardrails", "hooks"]
+categories = ["command-line-utilities", "development-tools"]
+
+[[bin]]
+name = "diffguard"
+path = "src/main.rs"
+
+[dependencies]
+diffguard = { workspace = true, features = ["clap"] }
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true
