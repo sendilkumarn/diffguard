@@ -8,7 +8,9 @@ use std::collections::{HashMap, HashSet};
 
 use tree_sitter::{Node, Parser};
 
-use super::{Analysis, Context, DOWNLOADED, Effect, HOLE, Kind, heredoc, paths, programs};
+use super::{
+    Analysis, Context, DOWNLOADED, Effect, HOLE, Kind, Signal, SignalKind, heredoc, paths, programs,
+};
 
 /// Deep nesting would overflow the stack, which aborts and cannot be caught.
 const MAX_DEPTH: usize = 150;
@@ -27,6 +29,7 @@ pub(super) fn analyze(command: &str, ctx: &Context) -> Analysis {
         ctx,
         scope: Scope { cwd: Some(ctx.cwd.clone()), vars, functions: HashMap::new() },
         effects: vec![],
+        signals: vec![],
         written: HashMap::new(),
         worktrees: vec![],
         steps: 0,
@@ -37,7 +40,9 @@ pub(super) fn analyze(command: &str, ctx: &Context) -> Analysis {
     shell.run(&command.replace([HOLE, DOWNLOADED], " "));
     let mut seen = HashSet::new();
     shell.effects.retain(|e| seen.insert((e.kind, e.detail.clone())));
-    Analysis { effects: shell.effects, written: shell.written, worktrees: shell.worktrees }
+    let mut effects = shell.effects;
+    effects.extend(super::combinations(&effects, &shell.signals));
+    Analysis { effects, signals: shell.signals, written: shell.written, worktrees: shell.worktrees }
 }
 
 #[derive(Clone)]
@@ -67,6 +72,7 @@ pub(super) struct Shell<'c> {
     pub ctx: &'c Context<'c>,
     scope: Scope,
     effects: Vec<Effect>,
+    signals: Vec<Signal>,
     written: HashMap<String, String>,
     pub worktrees: Vec<String>,
     steps: usize,
@@ -77,6 +83,10 @@ pub(super) struct Shell<'c> {
 impl Shell<'_> {
     pub fn add(&mut self, kind: Kind, detail: impl AsRef<str>) {
         self.effects.push(Effect { kind, detail: paths::show(detail.as_ref()) });
+    }
+
+    pub fn signal(&mut self, kind: SignalKind, detail: impl AsRef<str>) {
+        self.signals.push(Signal { kind, detail: paths::show(detail.as_ref()) });
     }
 
     pub fn delete(&mut self, path: &str, recursive: bool) {
@@ -95,10 +105,15 @@ impl Shell<'_> {
     /// Run `f`, keeping only the kinds of effect that `keep` accepts.
     pub fn only(&mut self, keep: impl Fn(Kind) -> bool, f: impl FnOnce(&mut Self)) {
         let outer = std::mem::take(&mut self.effects);
+        let signals = std::mem::take(&mut self.signals);
         let scope = self.scope.clone();
         f(self);
         let inner = std::mem::replace(&mut self.effects, outer);
         self.effects.extend(inner.into_iter().filter(|e| keep(e.kind)));
+        // Signals are not kinds, so `keep` cannot speak for them. The inner
+        // scope here is another machine's filesystem, where a send of ours
+        // cannot be formed anyway.
+        self.signals = signals;
         self.scope = scope;
     }
 

@@ -98,9 +98,9 @@ A project can add a `.diffguard.toml` with the same `mode` and `[rules]`. It can
 stricter, because it comes with the repository and the repository may not be yours.
 
 Rule names: `delete_critical`, `delete_outside`, `delete_project`, `delete_unclear`,
-`infra_destroy`, `database_destroy`, `force_push`, `git_discard`, `read_secret`, `remote_code`,
-`guard_tamper`, `publish`, `privileged`, `write_outside`, `opens_port`, `exposes_port`,
-`public_access`, `opaque`, `unseen_code`.
+`infra_destroy`, `database_destroy`, `force_push`, `git_discard`, `read_secret`, `exfiltrate`,
+`remote_code`, `guard_tamper`, `publish`, `privileged`, `write_outside`, `opens_port`,
+`exposes_port`, `public_access`, `opaque`, `unseen_code`.
 
 A mistake in a rules file blocks everything until it is fixed, rather than being ignored.
 
@@ -133,6 +133,9 @@ outlived their agent.
   script's arguments are not reported, since nearly every script would trigger that.
 - **Judge other tools.** It checks shell commands and file reads, writes and edits. MCP tools and
   web requests made by the agent are not checked.
+- **Follow a secret across two commands.** Reading a secret and sending it are caught when one
+  command does both. Writing it to a file and sending that file later is not: judging never
+  remembers what an earlier action did.
 - **Understand PowerShell.** It asks every time.
 - **Stop something determined.** A program can do anything its user can. For real protection, also
   give agents limited credentials, use a sandbox, and keep backups they can't reach.

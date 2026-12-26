@@ -1,7 +1,7 @@
 //! What individual programs do with their arguments.
 
 use super::shell::{Shell, Stdin};
-use super::{DOWNLOADED, HOLE, Kind, network, paths};
+use super::{DOWNLOADED, HOLE, Kind, SignalKind, network, paths};
 
 const SHELLS: &[&str] = &["sh", "bash", "zsh", "dash", "ksh", "fish"];
 
@@ -59,8 +59,12 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
             | "git"
             | "stat"
             | "chmod"
-    ) && let Some(secret) = args.iter().find(|a| paths::is_secret(a.trim_start_matches('@')))
-    {
+    ) && let Some(secret) = args.iter().find_map(|a| {
+        // curl names a file to send as `@file`, `--data=@file` or, in a form,
+        // `name=@file`. The path is whatever follows the last `@`.
+        let path = a.rsplit('@').next().unwrap_or(a);
+        paths::is_secret(path).then_some(path)
+    }) {
         sh.add(Kind::ReadSecret, secret);
     }
 
@@ -117,7 +121,7 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
         "source" | "." if !args.is_empty() => sh.run_script(args[0]),
         "source" | "." => sh.add(Kind::UnseenCode, args.first().unwrap_or(&"")),
         "ssh" => sh.add(Kind::UnseenCode, "commands on another machine"),
-        "curl" | "wget" | "http" | "https" => http(sh, &args),
+        "curl" | "wget" | "http" | "https" => http(sh, &args, stdin),
         "psql" | "mysql" | "mariadb" | "sqlite3" | "mongosh" | "mongo" | "redis-cli" | "duckdb"
         | "clickhouse-client" => {
             let mut sql = args.join(" ");
@@ -535,13 +539,53 @@ fn git(sh: &mut Shell, args: &[&str]) {
     }
 }
 
-fn http(sh: &mut Shell, args: &[&str]) {
+/// Flags that carry a body, a file or a form upwards to the server. `-d` and
+/// friends also appear below for the GraphQL case, which reads their value;
+/// here only their presence matters.
+const UPLOAD: &[&str] = &[
+    "-d",
+    "--data",
+    "--data-raw",
+    "--data-binary",
+    "--data-urlencode",
+    "--json",
+    "-T",
+    "--upload-file",
+    "-F",
+    "--form",
+    "--form-string",
+];
+
+/// Where a request is going, for a signal's detail. Hosts can hold a password
+/// (`https://user:pw@host`), so keep the host only.
+fn destination(args: &[&str]) -> String {
+    args.iter()
+        .find(|a| a.contains("://"))
+        .or_else(|| args.iter().find(|a| !a.starts_with('-') && a.contains('.')))
+        .map(|a| {
+            let host = a.split("://").nth(1).unwrap_or(a);
+            let host = host.split('@').next_back().unwrap_or(host);
+            host.split(['/', '?', ':']).next().unwrap_or(host).to_string()
+        })
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "another host".into())
+}
+
+fn http(sh: &mut Shell, args: &[&str], stdin: &Stdin) {
     let local = args.iter().any(|a| {
         let host = a.split("://").nth(1).unwrap_or(a);
         ["localhost", "127.0.0.1", "0.0.0.0", "[::1]"].iter().any(|l| host.starts_with(l))
     });
     if local {
         return;
+    }
+    // Uploading, rather than fetching: an explicit body or file, or whatever
+    // was piped in. A download carries nothing of ours, so `-o` is not here.
+    let uploads = args.iter().any(|a| {
+        UPLOAD.contains(a) || UPLOAD.iter().any(|f| f.len() > 2 && a.starts_with(&format!("{f}=")))
+    });
+    if uploads || stdin.piped || stdin.text.is_some() {
+        sh.signal(SignalKind::SendsData, destination(args));
     }
     let mut args = args.iter().peekable();
     while let Some(arg) = args.next() {
