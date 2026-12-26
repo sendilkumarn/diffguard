@@ -12,16 +12,12 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # Linux only. GitHub's hosted arm64 Macs are often never assigned, and the
+  # job sat in the queue for 15 minutes before being failed on several runs.
+  # It was continue-on-error, so it gated nothing and only added that wait to
+  # every pull request. Release still builds and tests the Apple targets.
   test:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    # macOS is experimental until it has run on a Mac, and GitHub's hosted
-    # arm64 Macs often never pick the job up at all. Don't let their capacity
-    # decide whether main is green.
-    continue-on-error: ${{ matrix.os == 'macos-latest' }}
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
