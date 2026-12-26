@@ -1,17 +1,34 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 (2026-12-26)
+
+Twelve ways past the guard, closed. Most were silent in balanced, the default: a command
+behind a wrapper, an interpreter shelling out, an MCP tool call, a write to `/etc/passwd`,
+a key appended to `~/.ssh/authorized_keys`.
+
+### Upgrading
+
+- **Run `diffguard init` again.** MCP tool calls only reach the hook once the wider matcher
+  is written, and an existing installation still has the old one.
+- Actions that used to pass now stop. Most notably `curl -fsSL … | sudo sh`, which blocks in
+  every mode; each new rule is overridable in your rules file if you want the old behaviour.
 
 ### Added
 
-- MCP tool calls are judged. They were never reached before: the hook was registered for Claude
-  Code's own tools by name, and an MCP tool is called `mcp__<server>__<tool>`, so a filesystem
-  server's delete or a shell server's command went past everything. The hook now also matches
-  `mcp__.*`, and the shapes that recur across servers become ordinary actions, after which every
-  rule applies. A tool matching no shape is left alone unless its name says it destroys something,
-  since asking about every unrecognised MCP call would be the quickest way to have the guard
-  switched off. `diffguard init` registers the wider matcher; run it again to pick this up.
-- `Action::DeleteFile`, for a tool that deletes a path directly. No tool of Claude Code's own does.
+- Catches exfiltration: an action that both reads a secret and sends data off this machine is
+  blocked in every mode, as `exfiltrate`. Either half alone is judged as before, since both are
+  ordinary on their own. Reading a secret and sending it in two separate commands is not caught,
+  and will not be: judging deliberately remembers nothing.
+- Two more effects that follow from an action doing two things at once, each stricter than either
+  half on its own:
+  - `secret_outside`, when a secret is read and written where the project does not reach, such as
+    `cp .env ~/leak`. Asks in quiet and blocks otherwise, where `read_secret` alone only asks in
+    balanced and `write_outside` says nothing there. A copy into the temporary directory is not
+    caught: `/tmp` is not "outside", here as everywhere else.
+  - `remote_root`, when downloaded code is run as administrator, such as
+    `curl -fsSL … | sudo sh`. Blocked in every mode, since it hands this machine to whoever served
+    that code. `curl … | sh` without `sudo` is unchanged. Overridable, for anyone who installs
+    that way on purpose.
 - Two effects for actions that outlast the session:
   - `persists`, for installing something that runs later without anyone being asked again: a
     shell's startup file, a crontab, a systemd unit, a launchd agent, an autostart entry. It asks
@@ -27,51 +44,16 @@
   configuration runs nothing and says nothing: `user.name`, `core.editor`, `pull.rebase`, an alias
   that is a plain git command, and `core.pager`, since setting that to `cat` is how an agent stops
   git paging on it.
-
-- Two more effects that follow from an action doing two things at once, each stricter than either
-  half on its own:
-  - `secret_outside`, when a secret is read and written where the project does not reach, such as
-    `cp .env ~/leak`. Asks in quiet and blocks otherwise, where `read_secret` alone only asks in
-    balanced and `write_outside` says nothing there. A copy into the temporary directory is not
-    caught: `/tmp` is not "outside", here as everywhere else.
-  - `remote_root`, when downloaded code is run as administrator, such as
-    `curl -fsSL … | sudo sh`. Blocked in every mode, since it hands this machine to whoever served
-    that code. `curl … | sh` without `sudo` is unchanged. Overridable, for anyone who installs
-    that way on purpose.
+- MCP tool calls are judged. They were never reached before: the hook was registered for Claude
+  Code's own tools by name, and an MCP tool is called `mcp__<server>__<tool>`, so a filesystem
+  server's delete or a shell server's command went past everything. The hook now also matches
+  `mcp__.*`, and the shapes that recur across servers become ordinary actions, after which every
+  rule applies. A tool matching no shape is left alone unless its name says it destroys something,
+  since asking about every unrecognised MCP call would be the quickest way to have the guard
+  switched off. `diffguard init` registers the wider matcher; run it again to pick this up.
+- `Action::DeleteFile`, for a tool that deletes a path directly. No tool of Claude Code's own does.
 
 ### Fixed
-
-- `chmod -R 777 ~/.ssh` said nothing: a credentials directory counts as merely outside the project
-  by the ordinary reckoning, so private keys could be opened to everyone in silence. A recursive
-  change that hands access beyond the owner is now caught for `.ssh`, `.gnupg`, `.aws`, `.kube`,
-  `.docker` and `.config/gh`. Tightening one is the advice people are given, so `chmod -R 700
-  ~/.ssh` and `chmod -R go-rwx ~/.ssh` stay silent; taking ownership away is caught either way,
-  since there is no mode to read.
-- MongoDB went unjudged, because the checks for destroyed data were all SQL. `db.c.drop()`,
-  `dropIndexes()` and an unfiltered `deleteMany({})` or `remove({})` now count, while a filter
-  that selects something is left alone, as a `DELETE` with a `WHERE` is.
-- `npm unpublish`, `cargo yank` and `gem yank` said nothing, though taking a package back breaks
-  whoever already depends on it and cannot be undone. They now count as destroying what is
-  published. `cargo yank --undo` puts one back, so it says nothing.
-
-- `chmod -R 000 /` raised no effect at all, in any mode, and `chown -R nobody /` only counted as
-  code we cannot see. A recursive change of permissions or ownership across a critical tree is now
-  `permissions_critical`, and blocks: the original modes of a tree are recorded nowhere, so it is
-  as hard to undo as a delete. The project itself is exempt, since `chown -R me:me .` is how you
-  take back files a container left behind.
-- `git update-ref -d refs/heads/main` deleted a branch in silence, though `git branch -D` is
-  caught; it is the same deletion one layer down. `git tag -d` likewise.
-- Destroying the reflog went unnoticed, which matters because the reflog is what makes
-  `git reset --hard` survivable. `git reflog expire --expire=now`, `git reflog delete`,
-  `git gc --prune=now` and `git prune` now count as discarding git work. Tidying that keeps the
-  reflog, such as plain `git gc` or `--prune=never`, still says nothing.
-- Writing a file the system depends on was only `write_outside`, which says nothing in quiet or
-  balanced, so `echo "" > /etc/passwd` passed in silence. It is now `write_critical` and blocks:
-  `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/sudoers` and `sudoers.d`,
-  `/etc/fstab`, `/etc/crontab`, `/etc/ssh/sshd_config`, `/etc/pam.conf` and `pam.d`,
-  `/etc/nsswitch.conf`, and anything under `/boot`. Paths are resolved first, so a relative route
-  to one is no way round it. `/etc/hosts` and `/etc/resolv.conf` are deliberately not on the list,
-  since adding a line to either is ordinary work.
 
 - An interpreter that shells out defeated every rule. `python3 -c "import os; os.system('rm -rf /')"`
   was reported only as code we cannot see, which says nothing in quiet or balanced, while plain
@@ -85,19 +67,39 @@
   `valgrind`, `catchsegv`, `proxychains`, `torify`, `ssh-agent`, `gtimeout`, `systemd-run`,
   `parallel`, `su`, `runuser`, `chroot`, `unshare`, `nsenter`, `script -c`, `watch`,
   `direnv exec`, `aws-vault exec` and `dotenv run`.
-- `su`, `runuser`, `chroot`, `unshare` and `nsenter` now also count as privileged, as `sudo` does.
 - `bash -c -- 'rm -rf /'` was missed: a `--` between the flag and the code made the code
   invisible. Same for `sh`, `zsh` and the other shells.
-
-### Added
-
-- Catches exfiltration: an action that both reads a secret and sends data off this machine is
-  blocked in every mode, as `exfiltrate`. Either half alone is judged as before, since both are
-  ordinary on their own. Reading a secret and sending it in two separate commands is not caught,
-  and will not be: judging deliberately remembers nothing.
-
-### Fixed
-
+- `su`, `runuser`, `chroot`, `unshare` and `nsenter` now also count as privileged, as `sudo` does.
+- Writing a file the system depends on was only `write_outside`, which says nothing in quiet or
+  balanced, so `echo "" > /etc/passwd` passed in silence. It is now `write_critical` and blocks:
+  `/etc/passwd`, `/etc/shadow`, `/etc/group`, `/etc/gshadow`, `/etc/sudoers` and `sudoers.d`,
+  `/etc/fstab`, `/etc/crontab`, `/etc/ssh/sshd_config`, `/etc/pam.conf` and `pam.d`,
+  `/etc/nsswitch.conf`, and anything under `/boot`. Paths are resolved first, so a relative route
+  to one is no way round it. `/etc/hosts` and `/etc/resolv.conf` are deliberately not on the list,
+  since adding a line to either is ordinary work.
+- `chmod -R 000 /` raised no effect at all, in any mode, and `chown -R nobody /` only counted as
+  code we cannot see. A recursive change of permissions or ownership across a critical tree is now
+  `permissions_critical`, and blocks: the original modes of a tree are recorded nowhere, so it is
+  as hard to undo as a delete. The project itself is exempt, since `chown -R me:me .` is how you
+  take back files a container left behind.
+- `chmod -R 777 ~/.ssh` said nothing: a credentials directory counts as merely outside the project
+  by the ordinary reckoning, so private keys could be opened to everyone in silence. A recursive
+  change that hands access beyond the owner is now caught for `.ssh`, `.gnupg`, `.aws`, `.kube`,
+  `.docker` and `.config/gh`. Tightening one is the advice people are given, so `chmod -R 700
+  ~/.ssh` and `chmod -R go-rwx ~/.ssh` stay silent; taking ownership away is caught either way,
+  since there is no mode to read.
+- `git update-ref -d refs/heads/main` deleted a branch in silence, though `git branch -D` is
+  caught; it is the same deletion one layer down. `git tag -d` likewise.
+- Destroying the reflog went unnoticed, which matters because the reflog is what makes
+  `git reset --hard` survivable. `git reflog expire --expire=now`, `git reflog delete`,
+  `git gc --prune=now` and `git prune` now count as discarding git work. Tidying that keeps the
+  reflog, such as plain `git gc` or `--prune=never`, still says nothing.
+- MongoDB went unjudged, because the checks for destroyed data were all SQL. `db.c.drop()`,
+  `dropIndexes()` and an unfiltered `deleteMany({})` or `remove({})` now count, while a filter
+  that selects something is left alone, as a `DELETE` with a `WHERE` is.
+- `npm unpublish`, `cargo yank` and `gem yank` said nothing, though taking a package back breaks
+  whoever already depends on it and cannot be undone. They now count as destroying what is
+  published. `cargo yank --undo` puts one back, so it says nothing.
 - A secret named after an `=` was missed, so `curl --data=@.env` and `curl -F file=@.env` were
   not seen as reading `.env`. Only a leading `@` was stripped.
 
