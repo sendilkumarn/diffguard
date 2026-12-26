@@ -723,6 +723,37 @@ fn git(sh: &mut Shell, args: &[&str]) {
         "restore" if !has(args, 'S', "--staged") || has(args, 'W', "--worktree") => {
             discard(sh, "restore");
         }
+        // Settings that name a program for git to run later, and aliases that
+        // shell out. `user.name` and the rest of ordinary configuration are
+        // not among them, and reading or unsetting one runs nothing.
+        "config" if !has(args, 'l', "--list") && !args.contains(&"--unset") => {
+            let reads = ["--get", "--get-all", "--get-regexp"];
+            let setting = (!args.iter().any(|a| reads.contains(a)) && ops.len() >= 2)
+                .then(|| (ops[0], ops[1]));
+            if let Some((key, value)) = setting {
+                let key = key.to_lowercase();
+                const RUNS: &[&str] = &[
+                    "core.hookspath",
+                    "core.sshcommand",
+                    "core.fsmonitor",
+                    // `core.pager` is left out on purpose: setting it to `cat`
+                    // is how an agent stops git opening a pager on it, and is
+                    // the commonest reason to touch it at all.
+                    "credential.helper",
+                    "init.templatedir",
+                    "uploadpack.packobjectshook",
+                ];
+                let filter = (key.starts_with("filter.") || key.starts_with("diff."))
+                    && ["clean", "smudge", "process", "command", "textconv"]
+                        .iter()
+                        .any(|s| key.ends_with(s));
+                // Only an alias that shells out, which git marks with `!`.
+                let alias = key.starts_with("alias.") && value.starts_with('!');
+                if RUNS.contains(&key.as_str()) || filter || alias {
+                    sh.add(Kind::Persists, format!("git config {key}"));
+                }
+            }
+        }
         "branch" if args.contains(&"-D") => discard(sh, "branch -D"),
         // The same deletion as `branch -D`, one layer down.
         "update-ref" if has(args, 'd', "--delete") => discard(sh, "update-ref -d"),
