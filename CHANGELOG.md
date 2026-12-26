@@ -17,6 +17,13 @@
 
 ### Fixed
 
+- `chmod -R 777 ~/.ssh` said nothing: a credentials directory counts as merely outside the project
+  by the ordinary reckoning, so private keys could be opened to everyone in silence. A recursive
+  change that hands access beyond the owner is now caught for `.ssh`, `.gnupg`, `.aws`, `.kube`,
+  `.docker` and `.config/gh`. Tightening one is the advice people are given, so `chmod -R 700
+  ~/.ssh` and `chmod -R go-rwx ~/.ssh` stay silent; taking ownership away is caught either way,
+  since there is no mode to read.
+
 - `chmod -R 000 /` raised no effect at all, in any mode, and `chown -R nobody /` only counted as
   code we cannot see. A recursive change of permissions or ownership across a critical tree is now
   `permissions_critical`, and blocks: the original modes of a tree are recorded nowhere, so it is

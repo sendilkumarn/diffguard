@@ -98,8 +98,13 @@ impl Shell<'_> {
         ));
     }
 
-    pub fn permissions(&mut self, path: &str) {
-        self.effects.extend(paths::permissions_effect(path, self.scope.cwd.as_deref(), self.ctx));
+    pub fn permissions(&mut self, path: &str, loosens: bool) {
+        self.effects.extend(paths::permissions_effect(
+            path,
+            loosens,
+            self.scope.cwd.as_deref(),
+            self.ctx,
+        ));
     }
 
     pub fn write(&mut self, path: &str) {
