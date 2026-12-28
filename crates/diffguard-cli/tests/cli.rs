@@ -92,6 +92,28 @@ fn check_reads_scripts_from_disk() {
     assert!(stdout(&output).contains("in go.sh"));
 }
 
+#[test]
+fn npm_hooks_report_the_script_and_preserve_unseen_code_fallback() {
+    let home = TempDir::new().unwrap();
+    let manifest = home.path().join("app/package.json");
+    write(
+        &manifest,
+        r#"{"scripts":{"preclean":"git push -f","clean":"terraform destroy","postclean":"dropdb example"}}"#,
+    );
+    let output = tool(home.path(), "Bash", json!({"command": "npm run clean"}));
+    assert_eq!(decision(&output), "ask");
+    let report = stdout(&run(home.path(), &["explain", "cd app && npm run clean"]));
+    for event in ["preclean", "clean", "postclean"] {
+        assert!(report.contains(&format!("(in npm script {event})")), "{report}");
+    }
+
+    write(&manifest, r#"{"scripts":{"test":"npm test","posttest":"rm -rf /"}}"#);
+    assert_eq!(decision(&tool(home.path(), "Bash", json!({"command": "npm test"}))), "deny");
+    write(&manifest, "malformed");
+    write(&home.path().join(".config/diffguard/rules.toml"), r#"mode = "strict""#);
+    assert_eq!(decision(&tool(home.path(), "Bash", json!({"command": "npm test"}))), "ask");
+}
+
 #[cfg(unix)]
 #[test]
 fn check_does_not_hang_on_a_pipe() {
@@ -258,6 +280,172 @@ fn scan_follows_scripts_between_actions() {
     assert!(output.contains("Skipped 1 unreadable lines"), "{output}");
     assert!(output.contains("dropdb (in x.sh)"), "{output}");
     assert!(output.contains("http.server, port 8123"), "{output}");
+}
+
+fn write_session(home: &Path, session: &str, calls: &[(&str, Value)]) {
+    let calls: Vec<_> = calls
+        .iter()
+        .enumerate()
+        .map(|(i, (name, input))| {
+            json!({
+                "type": "assistant", "cwd": home.join("app"), "sessionId": session,
+                "message": {"content": [{
+                    "type": "tool_use", "id": format!("{session}-{i}"), "name": name, "input": input
+                }]}
+            })
+            .to_string()
+        })
+        .collect();
+    write(&home.join(".claude/projects/p").join(format!("{session}.jsonl")), &calls.join("\n"));
+}
+
+#[test]
+fn compare_counts_changed_actions_once_using_the_recorded_manifest() {
+    let home = TempDir::new().unwrap();
+    let app = home.path().join("app");
+    let calls = [
+        (
+            "Write",
+            json!({"file_path": app.join("package.json"), "content": r#"{"scripts":{"verify":"git push -f && git push -f"}}"#}),
+        ),
+        ("Bash", json!({"command": "npm run verify"})),
+        ("Bash", json!({"command": "rm -rf /"})),
+    ];
+    write_session(home.path(), "abcdefgh1", &calls);
+    write(&app.join("package.json"), r#"{"scripts":{"verify":"echo safe"}}"#);
+    write(&home.path().join("preview.toml"), "[rules]\nforce_push = \"block\"");
+    let preview = || run(home.path(), &["scan", "--compare", "preview.toml"]);
+    let output = preview();
+    assert!(output.status.success());
+    let report = stdout(&output);
+    assert_eq!(report.matches("ask -> block").count(), 1, "{report}");
+    assert!(report.contains("(1)") && report.contains("(in npm script verify)"), "{report}");
+    assert!(!report.contains("block -> block"));
+    write(&home.path().join("preview.toml"), "");
+    assert!(stdout(&preview()).contains("  none"));
+    write(&home.path().join("preview.toml"), "invalid!");
+    assert!(!preview().status.success());
+}
+
+#[test]
+fn compare_groups_relaxed_and_tightened_actions_and_limits_examples() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write_session(
+        h,
+        "preview1",
+        &[
+            ("Bash", json!({"command": "git push -f"})),
+            ("Bash", json!({"command": "git push --force"})),
+            ("Read", json!({"file_path": "/project/.env"})),
+            // The critical delete still blocks, even when the force-push rule changes.
+            ("Bash", json!({"command": "git push -f && rm -rf /"})),
+        ],
+    );
+    write(&h.join(".config/diffguard/rules.toml"), "[rules]\nforce_push = 'block'");
+    write(&h.join("preview.toml"), "[rules]\nforce_push = 'silent'\nread_secret = 'block'");
+    for (limit, expected_examples) in [("0", 0), ("1", 2), ("3", 3)] {
+        let output = run(h, &["scan", "--compare", "preview.toml", "--examples", limit]);
+        assert!(output.status.success());
+        let report = stdout(&output);
+        assert!(
+            report.contains("block -> silent: rewrites or deletes remote git history (2)"),
+            "{report}"
+        );
+        assert!(report.contains("ask -> block: reads a secrets file (1)"), "{report}");
+        assert_eq!(report.matches("(session preview1)").count(), expected_examples, "{report}");
+    }
+}
+
+#[test]
+fn compare_applies_path_allowances_only_to_matching_actions() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write_session(
+        h,
+        "paths",
+        &[
+            ("Bash", json!({"command":"rm -rf /srv/cache/build"})),
+            ("Bash", json!({"command":"rm -rf /srv/documents/build"})),
+        ],
+    );
+    write(&h.join("preview.toml"), "[[allow]]\nrule = 'delete_outside'\npaths = ['/srv/cache/**']");
+    let output = run(h, &["scan", "--compare", "preview.toml"]);
+    assert!(output.status.success());
+    let report = stdout(&output);
+    assert!(report.contains("ask -> silent") && report.contains("/srv/cache/build"), "{report}");
+    assert!(!report.contains("documents/build"), "{report}");
+    assert_eq!(report.matches("(session paths)").count(), 1);
+}
+
+#[test]
+fn scan_keeps_npm_manifests_local_to_the_session() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let path = h.join("app/package.json");
+    write_session(
+        h,
+        "first",
+        &[
+            ("Write", json!({"file_path":path, "content":r#"{"scripts":{"test":"git push -f"}}"#})),
+            ("Bash", json!({"command":"npm test"})),
+            ("Edit", json!({"file_path":path, "old_string":"git push -f", "new_string":"echo ok"})),
+            ("Bash", json!({"command":"npm test"})),
+        ],
+    );
+    write_session(h, "second", &[("Bash", json!({"command":"npm test"}))]);
+    write(&path, r#"{"scripts":{"test":"git push -f"}}"#);
+    write(&h.join("preview.toml"), "[rules]\nforce_push = 'block'");
+    let output = run(h, &["scan", "--compare", "preview.toml"]);
+    assert!(output.status.success());
+    let report = stdout(&output);
+    assert!(
+        report.contains("ask -> block: rewrites or deletes remote git history (1)"),
+        "{report}"
+    );
+    assert!(report.contains("(session first)") && !report.contains("(session second)"), "{report}");
+}
+
+#[test]
+fn npm_uses_the_package_in_the_selected_directory() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write(&h.join("app/package.json"), r#"{"scripts":{"build":"echo ok"}}"#);
+    write(&h.join("app/ui/package.json"), r#"{"scripts":{"build":"rm -rf /"}}"#);
+    for (command, expected) in [
+        ("npm run build", "silent"),
+        ("cd ui && npm run-script build", "deny"),
+        ("cd ui && npm run build -- --verbose", "deny"),
+        ("(cd ui && npm run missing); npm run build", "silent"),
+    ] {
+        assert_eq!(
+            decision(&tool(h, "Bash", json!({ "command": command }))),
+            expected,
+            "{command}"
+        );
+    }
+}
+
+#[test]
+fn npm_lifecycle_shortcuts_inspect_only_the_requested_event() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write(
+        &h.join("app/package.json"),
+        r#"{"scripts":{
+        "prestart":"git push -f","start":"echo ready","stop":"echo bye","poststop":"rm -rf /",
+        "test":"echo ok","preabsent":"rm -rf /"
+    }}"#,
+    );
+    for (command, expected) in [
+        ("npm start", "ask"),
+        ("npm stop", "deny"),
+        ("npm test", "silent"),
+        ("npm run absent", "silent"),
+        ("npm run", "silent"),
+    ] {
+        assert_eq!(decision(&tool(h, "Bash", json!({"command":command}))), expected, "{command}");
+    }
 }
 
 #[test]
