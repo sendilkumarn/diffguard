@@ -1,0 +1,3 @@
+[[allow]]
+rule = "delete_outside"
+paths = ["~/.cache/**"]

@@ -1,0 +1,1 @@
+cargo yank --undo --version 1.0

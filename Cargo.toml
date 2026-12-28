@@ -1,5 +1,8 @@
 [workspace]
 members = ["crates/diffguard-lib", "crates/diffguard-cli"]
+# cargo-fuzz needs nightly and builds with sanitizers, so it must not be
+# dragged into `cargo test --workspace` on stable.
+exclude = ["fuzz"]
 resolver = "3"
 
 [workspace.package]

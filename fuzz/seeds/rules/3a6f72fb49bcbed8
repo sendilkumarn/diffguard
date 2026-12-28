@@ -1,0 +1,3 @@
+[[allow]]
+rule = "unseen_code"
+commands = ["*"]

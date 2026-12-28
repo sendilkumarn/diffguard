@@ -155,6 +155,13 @@ PORT   REACHABLE FROM    PROCESS                  OPENED BY
 belong to other users, or tell who started a container. On macOS it can't recognize servers that
 outlived their agent.
 
+## Checking it holds
+
+Beyond the test suite, the parts that read untrusted text are fuzzed: arbitrary commands through
+the shell reader, arbitrary rules files through the parser. The corpus starts from every command
+the suite already asserts on, and `cargo test` replays all of it on every commit. See
+[fuzz/README.md](fuzz/README.md).
+
 ## What it can't do
 
 - **See inside programs.** It reads shell scripts, but not what a Python file, a `Makefile` or a

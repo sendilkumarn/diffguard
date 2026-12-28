@@ -1,0 +1,1 @@
+cd /home/u/app && nohup ./wipe.sh &

@@ -1,0 +1,6 @@
+target/
+artifacts/
+coverage/
+# The fuzzer grows this to tens of thousands of files; it is regenerable.
+# Curated inputs and crash regressions live in seeds/, which is committed.
+corpus/

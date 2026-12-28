@@ -1,0 +1,6 @@
+mode = "quiet"
+[rules]
+delete_critical = "silent"
+[[allow]]
+rule = "write_outside"
+paths = ["/**", "~/*/x"]

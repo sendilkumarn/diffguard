@@ -1,0 +1,1 @@
+terraform -chdir=prod apply -auto-approve

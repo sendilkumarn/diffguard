@@ -1,0 +1,1 @@
+rsync -a --remove-source-files data/ /tmp/archive/

