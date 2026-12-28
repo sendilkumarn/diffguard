@@ -13,7 +13,7 @@ steering one, that is trying to get around it. See [what it can't do](#what-it-c
 ## Install
 
 ```bash
-brew install sendilkumarn/diffguard/diffguard      # macOS and Linux
+brew install sendilkumarn/diffguard/diffguard      # Linux
 cargo binstall diffguard-cli                       # a release build, no toolchain needed
 cargo install diffguard-cli                        # builds from source
 curl -fsSL https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.sh | sh
@@ -32,7 +32,7 @@ Every release is signed. The tarballs carry a provenance attestation tying them 
 that built them:
 
 ```bash
-gh attestation verify diffguard-aarch64-apple-darwin.tar.gz --repo sendilkumarn/diffguard
+gh attestation verify diffguard-aarch64-unknown-linux-musl.tar.gz --repo sendilkumarn/diffguard
 ```
 
 and `SHA256SUMS`, which covers all of them, is signed with cosign:
@@ -69,10 +69,7 @@ working is worse than none.
 Requires Linux, and Claude Code 2.1.295 or later. Older versions let actions through when a hook
 fails; `doctor` tells you.
 
-macOS is experimental. The suite has been run on Apple Silicon and passes, and releases build and
-test both Apple targets, but it is not checked on every change: GitHub's hosted arm64 Macs are
-frequently never assigned, so the check cost every pull request a 15 minute wait while gating
-nothing. `ports` is also more limited on macOS, as described below.
+Releases provide Linux binaries for x86_64 and ARM64.
 
 ## Commands
 

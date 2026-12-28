@@ -34,8 +34,7 @@ cd homebrew-diffguard && git commit -am "diffguard 0.4.0" && git push
 ```
 
 `brew-formula.sh` reads `SHA256SUMS` from the release, so run it only once that release is
-published. It fails rather than guessing if a target is missing from it, which is what happens
-when the optional macOS build did not get a runner.
+published. Both Linux tarball checksums are required.
 
 If you do, check the result before trusting it, because none of the bugs this has had could be seen
 by reading it — the automated path runs these same three commands for that reason:

@@ -37,11 +37,7 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installe
 need curl
 need tar
 
-case "$(uname -s)" in
-  Linux)  os=unknown-linux-musl ;;
-  Darwin) os=apple-darwin ;;
-  *) die "unsupported system $(uname -s). diffguard needs Linux or macOS." ;;
-esac
+[ "$(uname -s)" = Linux ] || die "release binaries require Linux."
 
 case "$(uname -m)" in
   x86_64|amd64) arch=x86_64 ;;
@@ -49,7 +45,7 @@ case "$(uname -m)" in
   *) die "unsupported processor $(uname -m)." ;;
 esac
 
-target="$arch-$os"
+target="$arch-unknown-linux-musl"
 
 if [ "$version" = latest ]; then
   base="https://github.com/$REPO/releases/latest/download"

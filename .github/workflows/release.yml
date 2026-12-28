@@ -8,30 +8,14 @@ permissions:
   contents: read
 
 jobs:
-  build:
+  build-linux:
     strategy:
-      # Every target should be attempted: a release that is missing one is
-      # better than a release that is missing all of them.
       fail-fast: false
       matrix:
         include:
           - { os: ubuntu-latest, name: linux-amd64, targets: x86_64-unknown-linux-musl }
           - { os: ubuntu-24.04-arm, name: linux-arm64, targets: aarch64-unknown-linux-musl }
-          # Both Apple targets on one runner. macos-latest is arm64 and cross
-          # compiles x86_64 in about the same time, and GitHub's hosted arm64
-          # Macs are scarce enough that asking for two runners is how a release
-          # ends up with none: v0.2.0 failed with aarch64-apple-darwin never
-          # acquired, which skipped the release, the binaries and the images.
-          - { os: macos-latest, name: macos, targets: aarch64-apple-darwin x86_64-apple-darwin, optional: true }
     runs-on: ${{ matrix.os }}
-    # A target marked optional must not take the release down with it. The Mac
-    # one is: it depends on GitHub assigning a scarce arm64 runner, and nothing
-    # about that is under our control or says anything about the code. The
-    # release is a draft, and the job can be re-run to add the missing
-    # binaries before it is published.
-    continue-on-error: ${{ matrix.optional || false }}
-    # Guards a hung build. It does not cover a job waiting to be given a
-    # runner, which GitHub times out on its own.
     timeout-minutes: 30
     env:
       TARGETS: ${{ matrix.targets }}
@@ -39,8 +23,7 @@ jobs:
       - uses: actions/checkout@v4
       - name: Check that the tag matches the version
         run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
       - name: Install Rust
         run: |
           set -euo pipefail
@@ -66,17 +49,7 @@ jobs:
           path: diffguard-*.tar.gz
 
   publish:
-    needs: build
-    # `continue-on-error` turns a FAILED optional target into a non-blocking
-    # one. It does nothing for a CANCELLED one, and a macOS job that is never
-    # given a runner is cancelled by GitHub's queue timeout, not failed. That
-    # skipped `publish` for v0.4.0 and is what took v0.2.0 down as well: the
-    # optional target was blocking the release all along.
-    #
-    # `!cancelled()` is true unless the whole run was cancelled by a person, so
-    # the release still goes out when only the optional leg gave up. The
-    # required targets are then checked below, by their artifacts.
-    if: ${{ !cancelled() }}
+    needs: build-linux
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -88,6 +61,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
+          pattern: tarballs-linux-*
           merge-multiple: true
           path: dist
       - run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
@@ -112,12 +86,7 @@ jobs:
           cosign sign-blob --yes SHA256SUMS \
             --output-signature SHA256SUMS.sig \
             --output-certificate SHA256SUMS.pem
-      # An optional target may be absent. Say so plainly here, so that an
-      # incomplete draft is not published by accident.
-      # Required targets are checked by their artifacts rather than by whether
-      # their job passed, because `publish` now runs even when an optional leg
-      # did not. A release with no Linux binaries is not a release.
-      - name: Check which targets made it
+      - name: Check required Linux tarballs
         run: |
           set -euo pipefail
           for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
@@ -127,18 +96,6 @@ jobs:
             fi
             echo "  present: $target"
           done
-          missing=0
-          for target in aarch64-apple-darwin x86_64-apple-darwin; do
-            if [ -f "dist/diffguard-$target.tar.gz" ]; then
-              echo "  present: $target"
-            else
-              echo "  MISSING: $target"
-              missing=1
-            fi
-          done
-          if [ "$missing" = 1 ]; then
-            echo "::warning::This draft release is missing macOS binaries. Re-run the build job and re-upload before publishing it."
-          fi
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -185,10 +142,7 @@ jobs:
           done
 
   docker:
-    needs: build
-    # Same reasoning as `publish`: it needs only the Linux binaries, and an
-    # optional macOS leg that was never scheduled must not stop the images.
-    if: ${{ !cancelled() }}
+    needs: build-linux
     runs-on: ubuntu-latest
     permissions:
       contents: read
