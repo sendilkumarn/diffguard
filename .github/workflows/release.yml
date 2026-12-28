@@ -125,7 +125,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
 
   crates-io:
-    needs: build
+    # After `publish`, not beside it. A version on crates.io can never be
+    # replaced, so a failure in the signing steps must not leave 0.x.y burned
+    # with no release to go with it. The cost is a few minutes; the cost of the
+    # other order is a version number nobody can reuse.
+    needs: publish
     runs-on: ubuntu-latest
     environment: crates-io
     steps:
