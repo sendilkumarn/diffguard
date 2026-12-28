@@ -14,6 +14,14 @@ categories = ["command-line-utilities", "development-tools"]
 name = "diffguard"
 path = "src/main.rs"
 
+# `cargo binstall diffguard-cli` fetches the release tarball instead of
+# building, so a Rust toolchain is not needed to get the same binary. The
+# layout here has to match what the release workflow packages.
+[package.metadata.binstall]
+pkg-url = "{ repo }/releases/download/v{ version }/diffguard-{ target }.tar.gz"
+pkg-fmt = "tgz"
+bin-dir = "diffguard-{ target }/{ bin }"
+
 [dependencies]
 diffguard = { workspace = true, features = ["clap"] }
 clap.workspace = true

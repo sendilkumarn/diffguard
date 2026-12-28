@@ -70,6 +70,10 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: write
+      # Both for signing: provenance attestations and a keyless cosign
+      # signature are issued against this job's OIDC identity.
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -77,6 +81,27 @@ jobs:
           merge-multiple: true
           path: dist
       - run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
+      # What a checksum cannot say is where the file came from. A tool whose
+      # whole subject is unverified code should not ask to be trusted on a
+      # hash alone, so each tarball gets a provenance attestation tying it to
+      # this workflow at this commit, verifiable with
+      # `gh attestation verify <file> --repo sendilkumarn/diffguard`.
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: dist/*.tar.gz
+      # The signature covers SHA256SUMS, which covers every tarball, so one
+      # verification is enough for whichever file you downloaded:
+      #   cosign verify-blob SHA256SUMS \
+      #     --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
+      #     --certificate-identity-regexp '^https://github.com/sendilkumarn/diffguard/' \
+      #     --certificate-oidc-issuer https://token.actions.githubusercontent.com
+      - uses: sigstore/cosign-installer@v3
+      - name: Sign the checksums
+        run: |
+          cd dist
+          cosign sign-blob --yes SHA256SUMS \
+            --output-signature SHA256SUMS.sig \
+            --output-certificate SHA256SUMS.pem
       # An optional target may be absent. Say so plainly here, so that an
       # incomplete draft is not published by accident.
       - name: Report which targets made it

@@ -1,2 +1,5 @@
-/target
+# Not `/target`: anchored to the root, it misses `fuzz/target`, which is how
+# 241MB of build output once reached a pull request. `fuzz/.gitignore` covers
+# that directory too, but only on a branch that has it.
+target/
 /diffguard-*/

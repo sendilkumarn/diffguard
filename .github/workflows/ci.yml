@@ -33,6 +33,14 @@ jobs:
       - run: rustup toolchain install 1.90 --profile minimal
       - run: cargo +1.90 test --workspace --locked
 
+  # Two shipped shell scripts, one of which people pipe into sh. It should at
+  # least be free of the mistakes a linter knows about.
+  scripts:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck --shell=sh install.sh packaging/brew-formula.sh
+
   dependencies:
     runs-on: ubuntu-latest
     steps:
