@@ -36,7 +36,6 @@ cat <<RUBY
 class Diffguard < Formula
   desc "Catches common dangerous actions by coding agents before they run"
   homepage "https://github.com/$repo"
-  version "$version"
   license "Apache-2.0"
 
   on_macos do
@@ -62,7 +61,12 @@ class Diffguard < Formula
   end
 
   def install
-    bin.install Dir["diffguard-*/diffguard"].first => "diffguard"
+    # Homebrew strips the tarball's single top-level directory, so the program
+    # is usually at the root of the staged tree. The second pattern covers a
+    # tarball that was not laid out that way.
+    program = Dir["diffguard", "diffguard-*/diffguard"].first
+    odie "the tarball did not hold the program" if program.nil?
+    bin.install program => "diffguard"
   end
 
   def caveats
@@ -77,6 +81,7 @@ class Diffguard < Formula
   end
 
   test do
+    # Homebrew scans the version from the download URL.
     assert_match version.to_s, shell_output("#{bin}/diffguard --version")
     # It must judge, and must not run, what it is given.
     assert_match "deletes something critical",
