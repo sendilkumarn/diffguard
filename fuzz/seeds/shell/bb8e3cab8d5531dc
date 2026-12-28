@@ -1,0 +1,1 @@
+D=src; if true; then D=/; fi; rm -rf $D

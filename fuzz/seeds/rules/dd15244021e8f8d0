@@ -1,0 +1,3 @@
+[[allow]]
+rule = "publish"
+commands = ["gh release"]

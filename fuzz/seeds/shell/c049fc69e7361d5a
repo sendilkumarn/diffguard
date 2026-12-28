@@ -1,0 +1,1 @@
+ls | xargs rsync -a --delete

@@ -1,0 +1,1 @@
+rsync -a dist/ user@prod:/var/www/

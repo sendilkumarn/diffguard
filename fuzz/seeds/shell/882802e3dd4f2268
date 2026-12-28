@@ -1,0 +1,1 @@
+rsync -a --delete -e/usr/bin/ssh empty/ data/

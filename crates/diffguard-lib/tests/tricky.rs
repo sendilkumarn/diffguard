@@ -880,3 +880,40 @@ paths = ["~/.cache/**"]
         assert!(PROJECT.starts_with("/home/u"));
     }
 }
+
+/// Commands carrying the characters diffguard uses internally to mark a path
+/// segment it could not work out. A command arrives as JSON, where `\u0000`
+/// is perfectly legal, so an agent can put one in. If that were read as a
+/// marker, writing `rm -rf /etc` with a marker in it would be a way to have
+/// the delete judged as pointing somewhere unknown instead of at `/etc`.
+///
+/// Found by asking the fuzzer about it rather than by thinking of it.
+#[test]
+fn the_markers_for_an_unknown_path_cannot_be_typed_into_one() {
+    const HOLE: char = '\u{0}';
+    const DOWNLOADED: char = '\u{1}';
+
+    for command in [
+        format!("rm -rf {HOLE}/etc"),
+        format!("rm -rf /e{HOLE}tc"),
+        format!("rm -rf /{HOLE}/../etc"),
+        format!("rm -rf {DOWNLOADED}{HOLE}/etc"),
+        format!("rm -rf /{HOLE}"),
+        format!("rm -rf \"$HOME\"{HOLE}"),
+        // `rm -rf \0` on its own is left out on purpose: a marker is read as
+        // a separator, so that command names nothing to delete, and saying
+        // nothing about it is right.
+    ] {
+        let decision = decide(
+            &Action::Shell { command: command.clone() },
+            &ctx(),
+            &Rules::from_mode(Mode::Quiet),
+        );
+        assert_eq!(
+            decision.verdict,
+            Verdict::Block,
+            "a marker in {command:?} softened the verdict to {:?}",
+            decision.reasons,
+        );
+    }
+}

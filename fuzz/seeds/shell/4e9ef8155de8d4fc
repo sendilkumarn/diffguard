@@ -1,0 +1,1 @@
+sudo cp app.conf /etc/app.conf

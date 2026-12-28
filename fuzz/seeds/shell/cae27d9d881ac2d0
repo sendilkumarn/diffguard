@@ -1,0 +1,4 @@
+cd /tmp && cat > x.sh <<'EOF'
+rm -rf /
+EOF
+bash x.sh

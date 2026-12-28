@@ -1,0 +1,1 @@
+tee x.sh <<< 'git push -f'; source x.sh

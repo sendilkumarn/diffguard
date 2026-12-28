@@ -1,0 +1,1 @@
+cat k.pub >> ~/.ssh/authorized_keys

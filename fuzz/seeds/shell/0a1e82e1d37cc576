@@ -1,0 +1,3 @@
+psql <<EOF
+delete from users;
+EOF

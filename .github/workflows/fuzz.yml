@@ -1,0 +1,63 @@
+name: Fuzz
+
+# Not on pull requests. cargo-fuzz needs a nightly toolchain and a sanitizer
+# build, and a nightly that fails to install would gate every change while
+# saying nothing about the code — the same reasoning that took the macOS job
+# off the pull request path. The corpus is replayed on stable in CI instead,
+# by `cargo test`, so a bug found here cannot come back unnoticed.
+on:
+  schedule:
+    # Mondays, early UTC.
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+    inputs:
+      seconds:
+        description: How long to fuzz each target
+        default: "900"
+      target:
+        description: Which target, or all
+        type: choice
+        default: all
+        options: [all, shell, rules]
+
+permissions:
+  contents: read
+
+jobs:
+  fuzz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [shell, rules]
+    steps:
+      - uses: actions/checkout@v4
+      - if: >-
+          github.event.inputs.target == '' || github.event.inputs.target == 'all'
+          || github.event.inputs.target == matrix.target
+        id: run
+        env:
+          SECONDS_PER_TARGET: ${{ github.event.inputs.seconds || '900' }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          set -euo pipefail
+          rustup toolchain install nightly --profile minimal
+          cargo install cargo-fuzz --locked
+          # -timeout makes a slow input a failure: this runs on every action an
+          # agent takes, so a command that takes seconds to read is a denial of
+          # service even when it eventually answers.
+          # libFuzzer writes new inputs to the first directory given and
+          # requires it to exist. It is not committed, so create it.
+          mkdir -p "fuzz/corpus/$TARGET"
+          cargo +nightly fuzz run "$TARGET" "fuzz/corpus/$TARGET" "fuzz/seeds/$TARGET" -- \
+            -max_total_time="$SECONDS_PER_TARGET" \
+            -timeout=5 \
+            -rss_limit_mb=2048
+      # A crash is reproducible only with the input that caused it, so keep it.
+      - if: failure() && steps.run.outcome == 'failure'
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings-${{ matrix.target }}
+          path: fuzz/artifacts/
+          if-no-files-found: ignore

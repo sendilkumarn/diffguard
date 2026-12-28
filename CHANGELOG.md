@@ -23,6 +23,19 @@
   Allowances only loosen, so they are the user's alone: a project's `.diffguard.toml` carrying one
   is an error rather than being ignored, and a user's allowance never overrides a rule a project
   asked to be stricter about.
+- **Fuzzing**, over the shell reader and the rules parser, with the corpus seeded from every
+  command `tests/tricky.rs` already asserts on. It runs weekly rather than on pull requests,
+  because cargo-fuzz needs nightly and a nightly that will not install should not gate a change.
+  `cargo test` replays the whole corpus on stable with the same invariants, so a bug the fuzzer
+  finds once cannot come back unnoticed. `fuzz/README.md` has the details.
+
+  Beyond crashes and hangs, the targets assert that stricter modes only ever tighten, that what is
+  shown and logged stays short and printable whatever was typed, and that a resolved path never
+  carries a segment nobody could work out.
+- A command can carry the characters diffguard uses internally to mark a path segment it could not
+  resolve, because `\u0000` is legal in the JSON a command arrives in. Marker injection does not
+  soften a verdict — `rm -rf \0/etc` still blocks — and there is now a test holding that in place.
+  Found by asking the fuzzer rather than by thinking of it.
 - `diffguard explain` marks each effect your own allowances already cover, which is also where to
   find the text an allowance's `commands` has to name.
 

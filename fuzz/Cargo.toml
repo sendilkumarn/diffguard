@@ -1,0 +1,33 @@
+# Not a workspace member: cargo-fuzz needs nightly, and `cargo test
+# --workspace` on stable must not try to build it. The root Cargo.toml
+# excludes this directory.
+[package]
+name = "diffguard-fuzz"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "Apache-2.0"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4.10"
+diffguard = { path = "../crates/diffguard-lib", package = "diffguard-lib" }
+
+[[bin]]
+name = "shell"
+path = "fuzz_targets/shell.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "rules"
+path = "fuzz_targets/rules.rs"
+test = false
+doc = false
+bench = false
+
+[lints.rust]
+unsafe_code = "forbid"

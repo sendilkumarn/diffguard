@@ -1,0 +1,1 @@
+S=/tmp/work/a; rm -rf $S/$X

@@ -1,0 +1,1 @@
+cp u.service /etc/systemd/system/u.service

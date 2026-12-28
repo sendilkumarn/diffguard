@@ -1,0 +1,1 @@
+rsync -a --max-delete=10 empty/ data/

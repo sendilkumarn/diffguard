@@ -1,0 +1,1 @@
+parallel -j4 rm -rf ::: /etc

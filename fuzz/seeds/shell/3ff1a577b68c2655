@@ -1,0 +1,5 @@
+cat <<'E' > a.md
+Every
+rm -rf /
+E
+ls
