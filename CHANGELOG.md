@@ -1,6 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.4.0 (2026-12-28)
+
+Installable without a Rust toolchain, and narrower where it used to be all-or-nothing. A rule you
+mostly want, in a place where you don't, is now an exception rather than a reason to switch the
+rule off.
+
+### Upgrading
+
+- Nothing to re-run: the hook and its matcher are unchanged since 0.3.0.
+- Library callers: `Rules::parse` takes the home directory, and `Effect` is built with
+  `Effect::new` or `Effect::at` rather than a struct literal.
 
 ### Added
 
