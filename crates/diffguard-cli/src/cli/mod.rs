@@ -127,7 +127,7 @@ fn rules_path(home: &str) -> PathBuf {
 fn load_rules(home: &str, project: Option<&str>) -> Result<Rules> {
     let path = rules_path(home);
     let mut rules = match read_if_exists(&path)? {
-        Some(text) => Rules::parse(&text).map_err(|e| format!("{}: {e}", path.display()))?,
+        Some(text) => Rules::parse(&text, home).map_err(|e| format!("{}: {e}", path.display()))?,
         None => Rules::default(),
     };
     if let Some(project) = project {
@@ -177,18 +177,21 @@ fn explain(command: String) -> Result<()> {
     let home = home()?;
     let cwd = env::current_dir()?.to_string_lossy().into_owned();
     let effects = effects_of(&Action::Shell { command }, &live_context(&cwd, &cwd, &home));
+    let yours = load_rules(&home, Some(&cwd))?;
     if effects.is_empty() {
         println!("Nothing risky recognized.");
     }
     for effect in &effects {
-        println!("- {}: {}", effect.kind.describe(), effect.detail);
+        // The detail is what an `[[allow]]` entry's `commands` must name, so
+        // this listing is also where someone finds the string to write.
+        let allowed = if yours.allows(effect) { "   (allowed by your rules)" } else { "" };
+        println!("- {}: {}{allowed}", effect.kind.describe(), effect.detail);
     }
     println!();
     for mode in Mode::ALL {
         let decision = judge(&effects, &Rules::from_mode(mode));
         println!("{:<10} {}", mode.name(), word(decision.verdict));
     }
-    let yours = judge(&effects, &load_rules(&home, Some(&cwd))?);
-    println!("{:<10} {}", "your rules", word(yours.verdict));
+    println!("{:<10} {}", "your rules", word(judge(&effects, &yours).verdict));
     Ok(())
 }

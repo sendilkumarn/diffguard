@@ -94,6 +94,35 @@ force_push = "block"
 opens_port = "ask"
 ```
 
+### Exceptions
+
+A rule you mostly want, in a place where you don't, is an allowance rather than a reason to turn
+the rule off:
+
+```toml
+[[allow]]
+rule = "delete_outside"
+paths = ["~/.cache/**", "~/.cargo/registry/**"]
+
+[[allow]]
+rule = "publish"
+commands = ["gh release"]
+```
+
+`paths` are matched against where an action would really land, after `.`, `..` and `~` are
+resolved. `rm -rf ~/.cache/../.ssh` reads as `~/.cache/…` and lands in `~/.ssh`, so it is not
+covered by the example above; nor is a path diffguard cannot work out, such as `rm -rf "$DIR"`.
+Patterns use `*` for one path segment, `**` for any number, and `?` for one character; a trailing
+`/**` includes the directory itself.
+
+`commands` are matched against what diffguard recognised, not the command you typed. Run
+`diffguard explain '<command>'` to see that text, which also marks anything your allowances
+already cover.
+
+An allowance only loosens, so it is yours alone: a project's `.diffguard.toml` carrying one is an
+error rather than something quietly ignored, and your allowances never override a rule a project
+has asked to be stricter about.
+
 A project can add a `.diffguard.toml` with the same `mode` and `[rules]`. It can only make things
 stricter, because it comes with the repository and the repository may not be yours.
 

@@ -122,6 +122,27 @@ pub struct Effect {
     pub kind: Kind,
     /// Short and specific, e.g. a path. Never the whole command, which may hold secrets.
     pub detail: String,
+    /// The absolute path this effect is really about, with `.`, `..` and `~`
+    /// already resolved, where that could be worked out. `detail` is the path
+    /// as it was written, which is what a person should read but not what
+    /// anything should match on: `~/.cache/../../etc` is written one place and
+    /// lands in another. An allowance matches here and nowhere else.
+    ///
+    /// Kept out of the log, which records `detail` as it always has.
+    #[serde(skip)]
+    pub target: Option<String>,
+}
+
+impl Effect {
+    /// An effect about no particular path.
+    pub fn new(kind: Kind, detail: impl Into<String>) -> Self {
+        Effect { kind, detail: detail.into(), target: None }
+    }
+
+    /// An effect about `target`, an already-resolved absolute path.
+    pub fn at(kind: Kind, detail: impl Into<String>, target: Option<String>) -> Self {
+        Effect { kind, detail: detail.into(), target }
+    }
 }
 
 /// Where the action would run, and what can be known about its surroundings.
@@ -203,10 +224,7 @@ pub(crate) fn combinations(effects: &[Effect], signals: &[Signal]) -> Vec<Effect
     if let (Some(secret), Some(send)) =
         (secret, signals.iter().find(|s| s.kind == SignalKind::SendsData))
     {
-        out.push(Effect {
-            kind: Kind::Exfiltrate,
-            detail: format!("{} to {}", secret.detail, send.detail),
-        });
+        out.push(Effect::new(Kind::Exfiltrate, format!("{} to {}", secret.detail, send.detail)));
     }
 
     // Read a secret and write it where the project does not reach: how a
@@ -214,23 +232,26 @@ pub(crate) fn combinations(effects: &[Effect], signals: &[Signal]) -> Vec<Effect
     // directory is not "outside", here as everywhere else, so a copy into it
     // is not caught.
     if let (Some(secret), Some(written)) = (secret, of(Kind::WriteOutside)) {
-        out.push(Effect {
-            kind: Kind::SecretOutside,
-            detail: format!("{} to {}", secret.detail, written.detail),
-        });
+        // Carries the written path's target, so an allowance scoped to a
+        // place can cover the pair just as it covers `write_outside` alone.
+        out.push(Effect::at(
+            Kind::SecretOutside,
+            format!("{} to {}", secret.detail, written.detail),
+            written.target.clone(),
+        ));
     }
 
     // Unread code, as administrator. Either alone is a question; together they
     // give whoever served that code this whole machine.
     if let (Some(code), Some(privileged)) = (of(Kind::RemoteCode), of(Kind::Privileged)) {
-        out.push(Effect {
-            kind: Kind::RemoteRoot,
-            detail: format!("{} by {}", code.detail, privileged.detail),
-        });
+        out.push(Effect::new(
+            Kind::RemoteRoot,
+            format!("{} by {}", code.detail, privileged.detail),
+        ));
     }
     out
 }
 
 fn one(kind: Kind, detail: &str) -> Analysis {
-    Analysis { effects: vec![Effect { kind, detail: detail.into() }], ..Default::default() }
+    Analysis { effects: vec![Effect::new(kind, detail)], ..Default::default() }
 }

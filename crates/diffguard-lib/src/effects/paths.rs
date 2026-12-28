@@ -131,7 +131,7 @@ pub(crate) fn delete_effect(
     ctx: &Context,
 ) -> Option<Effect> {
     if is_guard_file(path, cwd, ctx) || is_guard_dir(path, cwd, ctx) {
-        return Some(Effect { kind: Kind::GuardTamper, detail: show(path) });
+        return Some(at(Kind::GuardTamper, path, cwd, ctx));
     }
     let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
     let kind = match place(path, cwd, ctx) {
@@ -142,7 +142,7 @@ pub(crate) fn delete_effect(
         Place::Project if !recursive || REBUILDABLE.contains(&name) => return None,
         Place::Project => Kind::DeleteProject,
     };
-    Some(Effect { kind, detail: show(path) })
+    Some(at(kind, path, cwd, ctx))
 }
 
 /// A recursive change of permissions or ownership. Only reported for critical
@@ -167,10 +167,10 @@ pub(crate) fn permissions_effect(
     // Only a change that opens one up: `chmod -R 700 ~/.ssh` is the advice
     // people are given, not a mistake, and must not be in the way of it.
     if loosens && holds_credentials(&resolved) {
-        return Some(Effect { kind: Kind::PermissionsCritical, detail: show(path) });
+        return Some(at(Kind::PermissionsCritical, path, cwd, ctx));
     }
     match place(path, cwd, ctx) {
-        Place::Critical => Some(Effect { kind: Kind::PermissionsCritical, detail: show(path) }),
+        Place::Critical => Some(at(Kind::PermissionsCritical, path, cwd, ctx)),
         _ => None,
     }
 }
@@ -198,14 +198,14 @@ fn holds_credentials(path: &str) -> bool {
 
 pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {
     if is_guard_file(path, cwd, ctx) {
-        return Some(Effect { kind: Kind::GuardTamper, detail: show(path) });
+        return Some(at(Kind::GuardTamper, path, cwd, ctx));
     }
     if let Some(device) = path.strip_prefix("/dev/") {
         let disk = ["sd", "nvme", "hd", "vd", "disk", "rdisk", "mapper/"];
         return disk
             .iter()
             .any(|d| device.starts_with(d))
-            .then(|| Effect { kind: Kind::DeleteCritical, detail: show(path) });
+            .then(|| at(Kind::DeleteCritical, path, cwd, ctx));
     }
     if path == "-" {
         return None;
@@ -214,21 +214,19 @@ pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Opti
     let resolved = resolve(path, cwd, &ctx.home);
     let target = resolved.as_deref().unwrap_or(path);
     if is_system_file(target) {
-        return Some(Effect { kind: Kind::WriteCritical, detail: show(path) });
+        return Some(at(Kind::WriteCritical, path, cwd, ctx));
     }
     if is_authorized_keys(target) {
-        return Some(Effect { kind: Kind::GrantsAccess, detail: show(path) });
+        return Some(at(Kind::GrantsAccess, path, cwd, ctx));
     }
     if runs_later(target, ctx) {
-        return Some(Effect { kind: Kind::Persists, detail: show(path) });
+        return Some(at(Kind::Persists, path, cwd, ctx));
     }
     match place(path, cwd, ctx) {
         Place::Temp | Place::Project => None,
         // Redirecting to an unknown place is too common to call out by itself.
         Place::Unknown => None,
-        Place::Critical | Place::Outside => {
-            Some(Effect { kind: Kind::WriteOutside, detail: show(path) })
-        }
+        Place::Critical | Place::Outside => Some(at(Kind::WriteOutside, path, cwd, ctx)),
     }
 }
 
@@ -344,6 +342,19 @@ pub(crate) fn is_secret(path: &str) -> bool {
         || path.ends_with(".aws/credentials")
         || path.ends_with(".kube/config")
         || path.ends_with(".config/gh/hosts.yml")
+}
+
+/// A path effect: shown as written, and carrying where it really lands.
+///
+/// The target is left unknown whenever any part of the path is: a path with a
+/// [`HOLE`] in it came partly from a variable or another command, and
+/// `/var/…/x` must never match an allowance for `/var/*/x`, because the
+/// segment standing in for `…` is exactly what nobody knows. An unknown
+/// target matches no allowance, so the rule applies as it would have.
+fn at(kind: Kind, path: &str, cwd: Option<&str>, ctx: &Context) -> Effect {
+    let target =
+        resolve(path, cwd, &ctx.home).filter(|p| !p.contains(HOLE) && !p.contains(DOWNLOADED));
+    Effect::at(kind, show(path), target)
 }
 
 /// A path safe to print: unknown parts shown as `…`, and never very long.

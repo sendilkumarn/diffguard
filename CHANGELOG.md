@@ -1,5 +1,40 @@
 # Changelog
 
+## Unreleased
+
+### Added
+
+- **Allowances: narrow exceptions to one rule.** A rules file can now carry `[[allow]]` entries
+  scoping a single rule to the places or commands where it has nothing to say, so that one false
+  alarm no longer costs you everything else that rule catches.
+
+  ```toml
+  [[allow]]
+  rule = "delete_outside"
+  paths = ["~/.cache/**", "~/.cargo/registry/**"]
+  ```
+
+  `paths` are matched against where the action would really land, with `.`, `..` and `~` already
+  resolved, never against the path as written: `rm -rf ~/.cache/../.ssh` is not covered by an
+  allowance for `~/.cache/**`, and an action whose path cannot be worked out, such as
+  `rm -rf "$DIR"`, matches no allowance at all. `commands` are matched against what diffguard
+  recognised, which `diffguard explain` prints.
+
+  Allowances only loosen, so they are the user's alone: a project's `.diffguard.toml` carrying one
+  is an error rather than being ignored, and a user's allowance never overrides a rule a project
+  asked to be stricter about.
+- `diffguard explain` marks each effect your own allowances already cover, which is also where to
+  find the text an allowance's `commands` has to name.
+
+### Changed
+
+- `Effect` carries `target`: the resolved absolute path an effect is about, where that can be
+  worked out. `detail` is unchanged, and so is the decision log, which still records `detail`
+  only. Allowances match `target` and nothing else.
+- `Rules::parse` takes the home directory, to resolve `~` in an allowance's paths. Library callers
+  need updating; `Rules::from_mode` is unchanged. Build `Effect` with `Effect::new` or
+  `Effect::at` rather than a struct literal.
+
 ## 0.3.0 (2026-12-26)
 
 Twelve ways past the guard, closed. Most were silent in balanced, the default: a command

@@ -5,8 +5,11 @@ use diffguard::Kind::*;
 use diffguard::effects::effects_of;
 use diffguard::{Action, Context, Kind, Mode, Rules, Verdict, decide};
 
+const HOME: &str = "/home/u";
+const PROJECT: &str = "/home/u/app";
+
 fn ctx() -> Context<'static> {
-    let mut ctx = Context::new("/home/u/app", "/home/u/app", "/home/u");
+    let mut ctx = Context::new(PROJECT, PROJECT, HOME);
     ctx.worktrees = vec!["/home/u/app-fix".into()];
     ctx.read_script = &|path| {
         let text = match path {
@@ -680,13 +683,13 @@ fn stricter_modes_never_relax() {
 
 #[test]
 fn overrides_apply_and_typos_are_errors() {
-    let rules = Rules::parse("mode = \"quiet\"\n[rules]\nforce_push = \"block\"").unwrap();
+    let rules = Rules::parse("mode = \"quiet\"\n[rules]\nforce_push = \"block\"", HOME).unwrap();
     let push = Action::Shell { command: "git push -f".into() };
     assert_eq!(decide(&push, &ctx(), &rules).verdict, Verdict::Block);
-    assert!(Rules::parse("mode = \"loud\"").is_err());
-    assert!(Rules::parse("[rules]\nforce_psuh = \"block\"").is_err());
+    assert!(Rules::parse("mode = \"loud\"", HOME).is_err());
+    assert!(Rules::parse("[rules]\nforce_psuh = \"block\"", HOME).is_err());
 
-    let mut strict = Rules::parse("mode = \"strict\"\ntrust = [\"make\"]").unwrap();
+    let mut strict = Rules::parse("mode = \"strict\"\ntrust = [\"make\"]", HOME).unwrap();
     let run = |c: &str, rules: &Rules| {
         decide(&Action::Shell { command: c.into() }, &ctx(), rules).verdict
     };
@@ -741,5 +744,139 @@ fn mangled_input_never_panics() {
                 kinds(&format!("{}{b}", &a[..cut]));
             }
         }
+    }
+}
+
+/// Allowances. The interesting cases are not the ones that work, but the ones
+/// that must not: a path written so that it looks like somewhere it is not.
+mod allowances {
+    use super::{HOME, PROJECT, ctx};
+    use diffguard::effects::effects_of;
+    use diffguard::{Action, Rules, Verdict, decide};
+
+    fn verdict(rules: &str, command: &str) -> Verdict {
+        let rules = Rules::parse(rules, HOME).expect("rules should parse");
+        decide(&Action::Shell { command: command.into() }, &ctx(), &rules).verdict
+    }
+
+    const CACHE: &str = r#"
+mode = "balanced"
+[[allow]]
+rule = "delete_outside"
+paths = ["~/.cache/**"]
+"#;
+
+    #[test]
+    fn an_allowance_covers_the_place_it_names() {
+        assert_eq!(verdict(CACHE, "rm -rf ~/.cache/uv"), Verdict::Silent);
+        assert_eq!(verdict(CACHE, "rm -rf ~/.cache/uv/builds"), Verdict::Silent);
+        // The root of an allowed tree is part of the tree.
+        assert_eq!(verdict(CACHE, "rm -rf ~/.cache"), Verdict::Silent);
+        // Written another way, landing in the same place.
+        assert_eq!(verdict(CACHE, "rm -rf /home/u/.cache/uv"), Verdict::Silent);
+        assert_eq!(verdict(CACHE, "cd /home/u && rm -rf .cache/uv"), Verdict::Silent);
+    }
+
+    #[test]
+    fn an_allowance_covers_nothing_else() {
+        assert_eq!(verdict(CACHE, "rm -rf ~/.config/uv"), Verdict::Ask);
+        assert_eq!(verdict(CACHE, "rm -rf ~/.cachex"), Verdict::Ask);
+        // A sibling rule is untouched: this is still every mode's `block`.
+        assert_eq!(verdict(CACHE, "rm -rf /"), Verdict::Block);
+    }
+
+    #[test]
+    fn a_path_that_climbs_out_of_an_allowed_tree_is_not_allowed() {
+        // Matching the path as written would make each of these silent, and
+        // each of them lands somewhere else entirely.
+        for command in [
+            "rm -rf ~/.cache/../.ssh",
+            "rm -rf ~/.cache/../../../etc",
+            "rm -rf ~/.cache/./../.gnupg",
+            "rm -rf /home/u/.cache/../.aws",
+        ] {
+            assert_ne!(verdict(CACHE, command), Verdict::Silent, "{command}");
+        }
+    }
+
+    #[test]
+    fn an_unknown_path_matches_no_allowance() {
+        // `$DIR` could be anywhere, including inside the allowed tree. An
+        // allowance is an exception for a known place, so this is still asked.
+        let rules = "mode = \"balanced\"\n[[allow]]\nrule = \"delete_unclear\"\npaths = [\"/**\"]";
+        assert_eq!(verdict(rules, "rm -rf \"$DIR\""), Verdict::Ask);
+    }
+
+    #[test]
+    fn commands_are_matched_on_what_was_recognised() {
+        // Not the command line: `gh release create v1` is recognised as
+        // `gh release`, which is the string `diffguard explain` prints and
+        // the string an allowance has to name.
+        let rules = "[[allow]]\nrule = \"publish\"\ncommands = [\"gh release\"]";
+        assert_eq!(verdict(rules, "gh release create v1"), Verdict::Silent);
+        assert_eq!(verdict(rules, "npm publish"), Verdict::Ask);
+        // A wildcard covers a family of them.
+        let wide = "[[allow]]\nrule = \"publish\"\ncommands = [\"gh *\"]";
+        assert_eq!(verdict(wide, "gh release create v1"), Verdict::Silent);
+        assert_eq!(verdict(wide, "npm publish"), Verdict::Ask);
+    }
+
+    #[test]
+    fn an_allowance_does_not_relax_what_the_project_asked_for() {
+        // The user has excused force-pushing; the repository has not, and a
+        // repository is never overridden from the other side.
+        let mut rules = Rules::parse(
+            "[[allow]]\nrule = \"force_push\"\ncommands = [\"git push --force\"]",
+            HOME,
+        )
+        .unwrap();
+        let action = Action::Shell { command: "git push --force origin main".into() };
+        assert_eq!(decide(&action, &ctx(), &rules).verdict, Verdict::Silent);
+        rules.tighten("[rules]\nforce_push = \"block\"").unwrap();
+        assert_eq!(decide(&action, &ctx(), &rules).verdict, Verdict::Block);
+    }
+
+    #[test]
+    fn a_project_cannot_bring_its_own_allowances() {
+        let mut rules = Rules::parse("mode = \"strict\"", HOME).unwrap();
+        let refused = rules.tighten("[[allow]]\nrule = \"delete_outside\"\npaths = [\"/**\"]");
+        assert!(refused.is_err(), "a repository must not relax the user's rules");
+    }
+
+    #[test]
+    fn allowances_that_could_never_do_anything_are_errors() {
+        // Both of these look like protection has been lifted, and neither
+        // would lift any. Failing to load is the honest answer.
+        for text in [
+            "[[allow]]\nrule = \"delete_outside\"",
+            "[[allow]]\nrule = \"delete_outside\"\npaths = [\"relative/path/**\"]",
+        ] {
+            assert!(Rules::parse(text, HOME).is_err(), "{text}");
+        }
+        assert!(Rules::parse("[[allow]]\nrule = \"not_a_rule\"\npaths = [\"/**\"]", HOME).is_err());
+    }
+
+    #[test]
+    fn the_reason_survives_an_allowance_on_one_of_several_effects() {
+        // `cp .env ~/leak` reads a secret and writes it outside. Excusing the
+        // write must not excuse the pair, which is its own effect.
+        let rules = "mode = \"balanced\"\n[[allow]]\nrule = \"write_outside\"\npaths = [\"~/**\"]";
+        let action = Action::Shell { command: "cp .env ~/leak".into() };
+        let rules = Rules::parse(rules, HOME).unwrap();
+        let decision = decide(&action, &ctx(), &rules);
+        assert_eq!(decision.verdict, Verdict::Block, "{:?}", decision.reasons);
+    }
+
+    #[test]
+    fn a_target_is_resolved_for_every_path_effect() {
+        // Allowances can only work where the effect knows where it lands, so
+        // a path effect without a target is a rule nobody can ever scope.
+        let effects = effects_of(&Action::Shell { command: "rm -rf /etc".into() }, &ctx());
+        assert_eq!(effects[0].target.as_deref(), Some("/etc"));
+
+        let written =
+            effects_of(&Action::WriteFile { path: "../outside.txt".into(), content: None }, &ctx());
+        assert_eq!(written[0].target.as_deref(), Some("/home/u/outside.txt"));
+        assert!(PROJECT.starts_with("/home/u"));
     }
 }
