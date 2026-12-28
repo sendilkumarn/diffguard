@@ -177,6 +177,17 @@ mode = "{}"
 # [rules]
 # force_push = "block"
 # exposes_port = "block"
+
+# Narrow exceptions, for one rule in one place, so that a single false alarm
+# does not cost you everything else that rule catches.
+# [[allow]]
+# rule = "delete_outside"
+# paths = ["~/.cache/**"]
+#
+# `commands` names what diffguard recognised, which `diffguard explain` prints:
+# [[allow]]
+# rule = "publish"
+# commands = ["gh release"]
 "#,
         mode.name()
     )
@@ -342,7 +353,8 @@ mod tests {
     #[test]
     fn starter_rules_are_valid() {
         for mode in Mode::ALL {
-            assert_eq!(diffguard::Rules::parse(&starter_rules(mode)).unwrap().mode(), mode);
+            let rules = diffguard::Rules::parse(&starter_rules(mode), "/home/u").unwrap();
+            assert_eq!(rules.mode(), mode);
         }
     }
 }

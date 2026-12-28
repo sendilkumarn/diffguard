@@ -25,7 +25,7 @@ pub mod worktrees;
 
 pub use decide::{Decision, decide};
 pub use effects::{Context, Effect, Kind};
-pub use rules::{Mode, Rules, Verdict};
+pub use rules::{Allow, Mode, Rules, Verdict};
 
 /// Something an agent asked to do, independent of which agent asked.
 #[derive(Debug, Clone, PartialEq, Eq)]

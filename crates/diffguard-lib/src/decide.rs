@@ -33,7 +33,7 @@ mod tests {
     use crate::effects::Kind;
 
     fn effect(kind: Kind) -> Effect {
-        Effect { kind, detail: "x".into() }
+        Effect::new(kind, "x")
     }
 
     fn judged(kinds: &[Kind], mode: Mode) -> Decision {

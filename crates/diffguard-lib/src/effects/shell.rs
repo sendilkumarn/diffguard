@@ -82,7 +82,7 @@ pub(super) struct Shell<'c> {
 
 impl Shell<'_> {
     pub fn add(&mut self, kind: Kind, detail: impl AsRef<str>) {
-        self.effects.push(Effect { kind, detail: paths::show(detail.as_ref()) });
+        self.effects.push(Effect::new(kind, paths::show(detail.as_ref())));
     }
 
     pub fn signal(&mut self, kind: SignalKind, detail: impl AsRef<str>) {
