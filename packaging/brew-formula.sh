@@ -26,8 +26,6 @@ sum_for() {
   printf '%s' "$hash"
 }
 
-arm_mac="$(sum_for aarch64-apple-darwin)"
-intel_mac="$(sum_for x86_64-apple-darwin)"
 arm_linux="$(sum_for aarch64-unknown-linux-musl)"
 intel_linux="$(sum_for x86_64-unknown-linux-musl)"
 
@@ -38,16 +36,7 @@ class Diffguard < Formula
   homepage "https://github.com/$repo"
   license "Apache-2.0"
 
-  on_macos do
-    on_arm do
-      url "$base/diffguard-aarch64-apple-darwin.tar.gz"
-      sha256 "$arm_mac"
-    end
-    on_intel do
-      url "$base/diffguard-x86_64-apple-darwin.tar.gz"
-      sha256 "$intel_mac"
-    end
-  end
+  depends_on :linux
 
   on_linux do
     on_arm do
