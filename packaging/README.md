@@ -2,17 +2,10 @@
 
 ## Homebrew tap
 
-`brew install sendilkumarn/diffguard/diffguard` needs a tap repository, which Homebrew requires to
-be named `homebrew-diffguard` and to hold the formula at `Formula/diffguard.rb`. Create it once:
+The tap lives at [sendilkumarn/homebrew-diffguard](https://github.com/sendilkumarn/homebrew-diffguard)
+and currently serves 0.3.0, so `brew install sendilkumarn/diffguard/diffguard` works today.
 
-```bash
-gh repo create sendilkumarn/homebrew-diffguard --public \
-  --description "Homebrew tap for diffguard"
-git clone https://github.com/sendilkumarn/homebrew-diffguard
-mkdir -p homebrew-diffguard/Formula
-```
-
-Then after each release, regenerate the formula from the published checksums and push it:
+After each release, regenerate the formula from the published checksums and push it:
 
 ```bash
 ./packaging/brew-formula.sh 0.4.0 > homebrew-diffguard/Formula/diffguard.rb
@@ -22,6 +15,18 @@ cd homebrew-diffguard && git commit -am "diffguard 0.4.0" && git push
 `brew-formula.sh` reads `SHA256SUMS` from the release, so run it only once that release is
 published. It fails rather than guessing if a target is missing from it, which is what happens
 when the optional macOS build did not get a runner.
+
+Check the result before trusting it, because neither of the two bugs the first version had could
+be seen by reading it:
+
+```bash
+brew install sendilkumarn/diffguard/diffguard
+brew test sendilkumarn/diffguard/diffguard
+brew audit --formula sendilkumarn/diffguard/diffguard
+```
+
+If `brew install` serves an old formula, the local tap is behind: `brew update`, or pull it in
+`$(brew --repository)/Library/Taps/sendilkumarn/homebrew-diffguard`.
 
 ## Other routes
 
