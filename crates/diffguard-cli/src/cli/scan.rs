@@ -17,12 +17,24 @@ struct Session {
     worktrees: Vec<String>,
 }
 
-pub fn run(mode: Option<Mode>, path: Option<PathBuf>, examples: usize) -> Result<()> {
+pub fn run(
+    mode: Option<Mode>,
+    path: Option<PathBuf>,
+    examples: usize,
+    compare: Option<PathBuf>,
+) -> Result<()> {
     let home = home()?;
     let mut rules = load_rules(&home, None)?;
     if let Some(mode) = mode {
         rules.set_mode(mode);
     }
+    let proposed = if let Some(path) = compare {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Some(Rules::parse(&text, &home).map_err(|e| format!("{}: {e}", path.display()))?)
+    } else {
+        None
+    };
     let path = path.unwrap_or_else(|| PathBuf::from(&home).join(".claude/projects"));
     let history =
         claude_code::read_history(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -47,6 +59,10 @@ pub fn run(mode: Option<Mode>, path: Option<PathBuf>, examples: usize) -> Result
             "Skipped {} unreadable lines and {} unreadable files.",
             history.unreadable_lines, history.unreadable_files
         )?;
+    }
+    if let Some(proposed) = proposed {
+        compare_rules(&mut out, &judged, &rules, &proposed, examples)?;
+        return Ok(());
     }
     if total == 0 {
         return Ok(());
@@ -93,6 +109,44 @@ fn modes(out: &mut impl Write, judged: &[(&Recorded, Vec<Effect>)]) -> io::Resul
 }
 
 type Hits<'a> = Vec<(&'a Recorded, &'a Effect)>;
+
+/// Count each changed action once, using its strongest reason on the stricter side.
+fn compare_rules(
+    out: &mut impl Write,
+    judged: &[(&Recorded, Vec<Effect>)],
+    current: &Rules,
+    proposed: &Rules,
+    examples: usize,
+) -> io::Result<()> {
+    let mut changes: BTreeMap<(Verdict, Verdict, Kind), Hits> = BTreeMap::new();
+    for (recorded, effects) in judged {
+        let before = judge(effects, current).verdict;
+        let after = judge(effects, proposed).verdict;
+        if before == after {
+            continue;
+        }
+        let stricter = if before > after { current } else { proposed };
+        if let Some(reason) = effects.iter().find(|e| stricter.verdict(e) == before.max(after)) {
+            changes.entry((before, after, reason.kind)).or_default().push((recorded, reason));
+        }
+    }
+    writeln!(out, "Changed decisions (current user rules -> proposed user rules):")?;
+    if changes.is_empty() {
+        writeln!(out, "  none")?;
+    }
+    for ((before, after, kind), hits) in changes {
+        writeln!(
+            out,
+            "  {} -> {}: {} ({})",
+            word(before),
+            word(after),
+            kind.describe(),
+            hits.len()
+        )?;
+        show(out, &hits, examples)?;
+    }
+    Ok(())
+}
 
 fn findings(
     out: &mut impl Write,

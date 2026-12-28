@@ -922,6 +922,18 @@ fn tool(sh: &mut Shell, name: &str, args: &[&str]) {
     let ops = operands(args);
     let sub = ops.first().copied().unwrap_or("");
     let any = |words: &[&str]| ops.iter().any(|o| words.contains(o));
+    if name == "npm" {
+        // With options such as --workspace or --prefix, npm can select another manifest.
+        let invocation = args.split(|arg| *arg == "--").next().unwrap_or_default();
+        let event = match invocation {
+            ["run" | "run-script", event] if !event.starts_with('-') => Some(*event),
+            [event @ ("test" | "start" | "stop")] => Some(*event),
+            _ => None,
+        };
+        if let Some(event) = event {
+            sh.inspect_npm_script(event);
+        }
+    }
     let destroys = match name {
         "terraform" | "tofu" | "terragrunt" => {
             any(&["destroy"])

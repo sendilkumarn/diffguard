@@ -52,6 +52,10 @@ diffguard scan
 
 `scan` reads your past Claude Code sessions and shows what it would have flagged. It only reads.
 
+To preview a replacement for your user rules, run `diffguard scan --compare proposed.toml`.
+It shows actions whose final decision would change, grouped by the old decision, new decision,
+and deciding effect. Use `--examples 0` for counts alone. Both sides use user rules only.
+
 ## Turn it on
 
 ```bash
@@ -184,6 +188,14 @@ PORT   REACHABLE FROM    PROCESS                  OPENED BY
 `ports` covers TCP. It recognizes Claude Code only. It can't identify the owner of ports that
 belong to other users, or tell who started a container. On macOS it can't recognize servers that
 outlived their agent.
+
+## npm scripts
+
+For plain `npm run <name>`, `npm run-script <name>`, `npm test`, `npm start`
+and `npm stop`, diffguard reads the current directory's `package.json` and checks the named
+script plus its pre- and post-hooks as shell commands. Findings name the script. Workspace
+selection, npm configuration, and arguments forwarded to the script are outside this check.
+History scans use manifests recorded in the session.
 
 ## Checking it holds
 

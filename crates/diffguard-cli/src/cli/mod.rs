@@ -32,6 +32,9 @@ enum Command {
         /// Overrides the mode in your rules file
         #[arg(long)]
         mode: Option<Mode>,
+        /// Compare your current user rules with a complete proposed rules file
+        #[arg(long, value_name = "FILE", conflicts_with = "mode")]
+        compare: Option<PathBuf>,
         /// Where the sessions are [default: ~/.claude/projects]
         #[arg(long)]
         path: Option<PathBuf>,
@@ -83,7 +86,7 @@ pub fn run() -> ExitCode {
     let result = match Cli::parse().command {
         // Has its own error handling, because for it an error must block.
         Command::Check => return check::run(),
-        Command::Scan { mode, path, examples } => scan::run(mode, path, examples),
+        Command::Scan { mode, path, examples, compare } => scan::run(mode, path, examples, compare),
         Command::Explain { command } => explain(command),
         Command::Ports { all, json } => ports::run(all, json),
         Command::Init { project, mode, dry_run } => setup::init(project, mode, dry_run),

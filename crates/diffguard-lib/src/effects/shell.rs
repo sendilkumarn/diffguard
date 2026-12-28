@@ -33,6 +33,7 @@ pub(super) fn analyze(command: &str, ctx: &Context) -> Analysis {
         written: HashMap::new(),
         worktrees: vec![],
         steps: 0,
+        manifest_bytes: 0,
         nested: 0,
         depth: 0,
     };
@@ -76,6 +77,7 @@ pub(super) struct Shell<'c> {
     written: HashMap<String, String>,
     pub worktrees: Vec<String>,
     steps: usize,
+    manifest_bytes: usize,
     nested: usize,
     depth: usize,
 }
@@ -160,6 +162,35 @@ impl Shell<'_> {
     pub fn script(&self, path: &str) -> Option<String> {
         let full = self.resolve(path)?;
         self.written.get(&full).cloned().or_else(|| (self.ctx.read_script)(&full))
+    }
+
+    pub fn inspect_npm_script(&mut self, event: &str) {
+        if event.contains(HOLE)
+            || self.nested >= MAX_NESTED_SHELLS
+            || self.manifest_bytes >= MAX_CODE
+        {
+            return;
+        }
+        let Some(text) = self.script("package.json") else { return };
+        self.manifest_bytes += text.len();
+        if self.manifest_bytes > MAX_CODE {
+            self.add(Kind::Opaque, "package scripts too large to inspect");
+            return;
+        }
+        let Ok(package) = serde_json::from_str::<serde_json::Value>(&text) else { return };
+        let scripts = &package["scripts"];
+        if !scripts[event].is_string() {
+            return;
+        }
+        for name in [format!("pre{event}"), event.to_owned(), format!("post{event}")] {
+            if let Some(body) = scripts[&name].as_str() {
+                let before = self.effects.len();
+                self.run_nested(body);
+                for effect in &mut self.effects[before..] {
+                    effect.detail.push_str(&format!(" (in npm script {})", paths::show(&name)));
+                }
+            }
+        }
     }
 
     /// Look inside a script that is about to run.
