@@ -67,6 +67,16 @@ jobs:
 
   publish:
     needs: build
+    # `continue-on-error` turns a FAILED optional target into a non-blocking
+    # one. It does nothing for a CANCELLED one, and a macOS job that is never
+    # given a runner is cancelled by GitHub's queue timeout, not failed. That
+    # skipped `publish` for v0.4.0 and is what took v0.2.0 down as well: the
+    # optional target was blocking the release all along.
+    #
+    # `!cancelled()` is true unless the whole run was cancelled by a person, so
+    # the release still goes out when only the optional leg gave up. The
+    # required targets are then checked below, by their artifacts.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -104,12 +114,21 @@ jobs:
             --output-certificate SHA256SUMS.pem
       # An optional target may be absent. Say so plainly here, so that an
       # incomplete draft is not published by accident.
-      - name: Report which targets made it
+      # Required targets are checked by their artifacts rather than by whether
+      # their job passed, because `publish` now runs even when an optional leg
+      # did not. A release with no Linux binaries is not a release.
+      - name: Check which targets made it
         run: |
           set -euo pipefail
+          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl; do
+            if [ ! -f "dist/diffguard-$target.tar.gz" ]; then
+              echo "::error::required target $target is missing; not publishing."
+              exit 1
+            fi
+            echo "  present: $target"
+          done
           missing=0
-          for target in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
-                        aarch64-apple-darwin x86_64-apple-darwin; do
+          for target in aarch64-apple-darwin x86_64-apple-darwin; do
             if [ -f "dist/diffguard-$target.tar.gz" ]; then
               echo "  present: $target"
             else
@@ -118,7 +137,7 @@ jobs:
             fi
           done
           if [ "$missing" = 1 ]; then
-            echo "::warning::This draft release is missing binaries. Re-run the build job before publishing it."
+            echo "::warning::This draft release is missing macOS binaries. Re-run the build job and re-upload before publishing it."
           fi
       - run: gh release create "$GITHUB_REF_NAME" dist/* --draft --generate-notes
         env:
@@ -167,6 +186,9 @@ jobs:
 
   docker:
     needs: build
+    # Same reasoning as `publish`: it needs only the Linux binaries, and an
+    # optional macOS leg that was never scheduled must not stop the images.
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
