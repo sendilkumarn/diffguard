@@ -4,6 +4,15 @@
 
 ### Added
 
+- **Installing without a Rust toolchain.** Four releases of binaries were already being built and
+  uploaded; none of them could be installed without `cargo`. Now:
+  `brew install sendilkumarn/diffguard/diffguard`, `cargo binstall diffguard-cli`, or `install.sh`,
+  which verifies every download against the release's `SHA256SUMS` and stops on a mismatch. The
+  Homebrew line needs its tap repository created once; see `packaging/README.md`.
+- **Signed releases.** Each tarball carries a provenance attestation tying it to the workflow and
+  commit that built it (`gh attestation verify <file> --repo sendilkumarn/diffguard`), and
+  `SHA256SUMS` is signed with cosign. A checksum says a file arrived intact; it says nothing about
+  where it came from, which is a thin answer from a tool whose subject is unverified code.
 - **Allowances: narrow exceptions to one rule.** A rules file can now carry `[[allow]]` entries
   scoping a single rule to the places or commands where it has nothing to say, so that one false
   alarm no longer costs you everything else that rule catches.

@@ -10,10 +10,43 @@ It runs entirely on your machine, sends nothing anywhere, and uses no AI model.
 **It is a seat belt, not a cage.** It catches mistakes. It will not stop an agent, or someone
 steering one, that is trying to get around it. See [what it can't do](#what-it-cant-do).
 
-## Try it without installing anything into Claude Code
+## Install
 
 ```bash
-cargo install diffguard-cli   # the command is `diffguard`
+brew install sendilkumarn/diffguard/diffguard      # macOS and Linux
+cargo binstall diffguard-cli                       # a release build, no toolchain needed
+cargo install diffguard-cli                        # builds from source
+curl -fsSL https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.sh | sh
+```
+
+Or take a tarball from [the releases page](https://github.com/sendilkumarn/diffguard/releases).
+Either way the command is `diffguard`.
+
+Yes, the last line is the shape this tool asks about. It checks every download against the
+release's `SHA256SUMS` and stops on a mismatch, and you are invited to read it first — it is
+[one file](install.sh). The other four lines do not involve it.
+
+### Checking what you got
+
+Every release is signed. The tarballs carry a provenance attestation tying them to the workflow
+that built them:
+
+```bash
+gh attestation verify diffguard-aarch64-apple-darwin.tar.gz --repo sendilkumarn/diffguard
+```
+
+and `SHA256SUMS`, which covers all of them, is signed with cosign:
+
+```bash
+cosign verify-blob SHA256SUMS \
+  --signature SHA256SUMS.sig --certificate SHA256SUMS.pem \
+  --certificate-identity-regexp '^https://github.com/sendilkumarn/diffguard/' \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com
+```
+
+## Try it without turning it on
+
+```bash
 diffguard scan
 ```
 
