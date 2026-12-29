@@ -10,6 +10,9 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
+pub use paths::is_secret;
+pub use shell::literal_command;
+
 use crate::Action;
 use paths::{DOWNLOADED, HOLE};
 

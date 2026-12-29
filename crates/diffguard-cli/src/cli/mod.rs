@@ -3,6 +3,7 @@
 mod check;
 mod log;
 mod ports;
+mod privacy;
 mod scan;
 mod setup;
 
@@ -34,6 +35,9 @@ enum Command {
         /// Compare your current user rules with a complete proposed rules file
         #[arg(long, value_name = "FILE", conflicts_with = "mode")]
         compare: Option<PathBuf>,
+        /// Show requested uploads linked to earlier copies of sensitive files
+        #[arg(long, conflicts_with_all = ["compare", "mode"])]
+        privacy: bool,
         /// Where the sessions are [default: ~/.claude/projects]
         #[arg(long)]
         path: Option<PathBuf>,
@@ -85,7 +89,9 @@ pub fn run() -> ExitCode {
     let result = match Cli::parse().command {
         // Has its own error handling, because for it an error must block.
         Command::Check => return check::run(),
-        Command::Scan { mode, path, examples, compare } => scan::run(mode, path, examples, compare),
+        Command::Scan { mode, path, examples, compare, privacy } => {
+            scan::run(mode, path, examples, compare, privacy)
+        }
         Command::Explain { command } => explain(command),
         Command::Ports { all, json } => ports::run(all, json),
         Command::Init { project, mode, dry_run } => setup::init(project, mode, dry_run),

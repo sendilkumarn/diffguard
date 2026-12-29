@@ -20,32 +20,15 @@ pub fn run(
     path: Option<PathBuf>,
     examples: usize,
     compare: Option<PathBuf>,
+    privacy: bool,
 ) -> Result<()> {
     let home = home()?;
-    let mut rules = load_rules(&home, None)?;
-    if let Some(mode) = mode {
-        rules.set_mode(mode);
-    }
-    let proposed = if let Some(path) = compare {
-        let text =
-            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        Some(Rules::parse(&text, &home).map_err(|e| format!("{}: {e}", path.display()))?)
-    } else {
-        None
-    };
     let path = path.unwrap_or_else(|| PathBuf::from(&home).join(".claude/projects"));
-    let history =
-        claude_code::read_history(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-
-    let mut sessions: HashMap<&str, Session> = HashMap::new();
-    let judged: Vec<(&Recorded, Vec<Finding>)> = history
-        .actions
-        .iter()
-        .map(|r| (r, replay(r, sessions.entry(&r.session).or_default(), &home)))
-        .collect();
+    let (history, segments) = claude_code::read_history_segments(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
 
     let mut out = io::stdout().lock();
-    let total = judged.len();
+    let total = history.actions.len();
     writeln!(
         out,
         "Checked {total} actions in {} session files. Nothing was changed or sent.",
@@ -58,6 +41,27 @@ pub fn run(
             history.unreadable_lines, history.unreadable_files
         )?;
     }
+    if privacy {
+        return Ok(super::privacy::report(&mut out, &history.actions, &segments, &home, examples)?);
+    }
+    let mut rules = load_rules(&home, None)?;
+    if let Some(mode) = mode {
+        rules.set_mode(mode);
+    }
+    let proposed = if let Some(path) = compare {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        Some(Rules::parse(&text, &home).map_err(|e| format!("{}: {e}", path.display()))?)
+    } else {
+        None
+    };
+    let mut sessions: HashMap<&str, Session> = HashMap::new();
+    let judged: Vec<(&Recorded, Vec<Finding>)> = history
+        .actions
+        .iter()
+        .map(|r| (r, replay(r, sessions.entry(&r.session).or_default(), &home)))
+        .collect();
+
     if let Some(proposed) = proposed {
         compare_rules(&mut out, &judged, &rules, &proposed, examples)?;
         return Ok(());

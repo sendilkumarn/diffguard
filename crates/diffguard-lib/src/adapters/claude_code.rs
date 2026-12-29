@@ -88,6 +88,13 @@ pub fn hook_reply(verdict: Verdict, reason: &str) -> Option<Value> {
 
 /// Read every session under `root`. Only reads; never follows symlinks.
 pub fn read_history(root: &Path) -> io::Result<History> {
+    Ok(read_history_segments(root)?.0)
+}
+
+/// Exclusive action offsets at file boundaries and malformed records.
+/// Stateful reports can discard evidence across those gaps.
+pub fn read_history_segments(root: &Path) -> io::Result<(History, Vec<usize>)> {
+    let mut ends = Vec::new();
     let mut files = vec![];
     collect(root, &mut files)?;
     files.sort();
@@ -96,11 +103,12 @@ pub fn read_history(root: &Path) -> io::Result<History> {
     let mut seen = HashSet::new();
     for path in files {
         history.files += 1;
-        if read_session(&path, &mut history, &mut seen).is_err() {
+        if read_session(&path, &mut history, &mut seen, &mut ends).is_err() {
             history.unreadable_files += 1;
         }
+        ends.push(history.actions.len());
     }
-    Ok(history)
+    Ok((history, ends))
 }
 
 fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
@@ -120,6 +128,7 @@ fn read_session(
     path: &Path,
     history: &mut History,
     seen: &mut HashSet<(String, String)>,
+    ends: &mut Vec<usize>,
 ) -> io::Result<()> {
     let mut project: Option<String> = None;
     for line in BufReader::new(File::open(path)?).split(b'\n') {
@@ -129,6 +138,7 @@ fn read_session(
         }
         let Ok(entry) = serde_json::from_slice::<Value>(&line) else {
             history.unreadable_lines += 1;
+            ends.push(history.actions.len());
             continue;
         };
         let get = |key: &str| entry.get(key).and_then(Value::as_str).unwrap_or("").to_string();
@@ -157,6 +167,9 @@ fn read_session(
                     date: get("timestamp").chars().take(10).collect(),
                     session: session.to_string(),
                 });
+            } else {
+                // An unrecognized tool may have changed a tracked file.
+                ends.push(history.actions.len());
             }
         }
     }
