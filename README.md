@@ -57,11 +57,39 @@ It shows actions whose final decision would change, grouped by the old decision,
 and deciding effect. Use `--examples 0` for counts alone. Both sides use user rules only.
 
 Run `diffguard scan --privacy` to look for sensitive files copied with `cp` and later named
-as upload inputs to `curl`. The report shows the two requested actions, paths, and destination
+as upload inputs to `curl`, `wget`, `scp`, `rsync`, or HTTPie. The report shows the two requested actions, paths, and destination
 hostname. The scanner opens the history files and parses their records, which may contain
 sensitive text. It treats paths mentioned in commands as strings and never opens those files.
 Use `--examples 0` for the total. See the [privacy scan ADR](docs/adr/0001-retrospective-privacy-scan.md)
 for supported commands and evidence boundaries.
+
+For example, if one recorded request copied `.env` to `staged` and another requested
+`scp staged alice@reports.example:inbox`, the report links the two action numbers
+and shows `reports.example`. Either request could have been denied or failed.
+
+### Use the reports in scripts
+
+```sh
+diffguard scan --json | jq '.findings[] | select(.verdict == "block")'
+diffguard scan --compare proposed.toml --json | jq '.changes'
+diffguard scan --privacy --examples 0 --json | jq '.privacy.count'
+diffguard doctor --json
+```
+
+Each successful scan writes one JSON object with `schema_version` 1, `actions`, `files`,
+`unreadable_lines` and `unreadable_files`. Check the skipped counts before relying on an empty
+report. The default report includes `mode`, `modes`, `findings` and `ports`. Finding and port
+counts are per effect. Comparisons count changed actions once. Group examples are one-based
+action numbers in scan order, most recent in that order first.
+
+Privacy examples include the copy and upload action numbers, tool, source and staged paths,
+and destination host. Use `--examples 0` to omit these details before sharing a report.
+Scan findings alone leave the exit status at zero.
+
+`doctor --json` returns `healthy` and a list of `checks` with a message and status
+(`ok`, `fail`, or `unknown`). A failed check exits with status 1. If your hook configuration
+has changed, preview the fix with `diffguard init --dry-run` before running `diffguard init`.
+Add `--project` to both commands for a project installation.
 
 ## Turn it on
 

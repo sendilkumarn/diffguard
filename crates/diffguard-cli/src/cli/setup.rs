@@ -71,12 +71,11 @@ pub fn uninstall(project: bool) -> Result<()> {
 }
 
 /// Returns whether everything that matters is working.
-pub fn doctor() -> Result<bool> {
+pub fn doctor(json: bool) -> Result<bool> {
     let home = home()?;
-    let mut healthy = true;
+    let mut checks = vec![];
     let mut report = |ok: bool, message: String| {
-        println!("{} {message}", if ok { "ok  " } else { "FAIL" });
-        healthy &= ok;
+        checks.push((if ok { "ok" } else { "fail" }, message));
     };
 
     let cwd = env::current_dir()?;
@@ -98,8 +97,22 @@ pub fn doctor() -> Result<bool> {
         if settings.get("disableAllHooks") == Some(&Value::Bool(true)) {
             report(false, format!("{} turns all hooks off", path.display()));
         }
-        for hook in our_hooks(&settings) {
+        for (group, hook) in our_hooks(&settings) {
             connected = true;
+            let scope = if project { " --project" } else { "" };
+            if group["matcher"] != MATCHER
+                || hook["onFailure"] != "block"
+                || hook["type"] != "command"
+            {
+                report(
+                    false,
+                    format!(
+                        "{} differs from the current hook configuration. Run `diffguard init{scope}` to refresh it.",
+                        path.display()
+                    ),
+                );
+                continue;
+            }
             let program = hook["command"].as_str().unwrap_or("");
             match self_test(program) {
                 Ok(()) => report(true, format!("connected in {} and blocking", path.display())),
@@ -123,7 +136,24 @@ pub fn doctor() -> Result<bool> {
                 v.0, v.1, v.2, FAILS_CLOSED.0, FAILS_CLOSED.1, FAILS_CLOSED.2
             ),
         ),
-        None => println!("??   could not find the version of Claude Code"),
+        None => checks.push(("unknown", "could not find the version of Claude Code".into())),
+    }
+    let healthy = checks.iter().all(|(status, _)| *status != "fail");
+    if json {
+        let checks: Vec<_> = checks
+            .iter()
+            .map(|(status, message)| json!({"status":status,"message":message}))
+            .collect();
+        println!("{}", json!({"healthy":healthy,"checks":checks}));
+    } else {
+        for (status, message) in checks {
+            let label = match status {
+                "fail" => "FAIL",
+                "ok" => "ok",
+                _ => "??",
+            };
+            println!("{label:<4} {message}");
+        }
     }
     Ok(healthy)
 }
@@ -258,14 +288,19 @@ fn is_ours(hook: &Value) -> bool {
             .is_some_and(|c| Path::new(c).file_name().is_some_and(|n| n == "diffguard"))
 }
 
-fn our_hooks(settings: &Value) -> Vec<&Value> {
+fn our_hooks(settings: &Value) -> Vec<(&Value, &Value)> {
     settings["hooks"]["PreToolUse"]
         .as_array()
         .into_iter()
         .flatten()
-        .filter_map(|group| group["hooks"].as_array())
-        .flatten()
-        .filter(|h| is_ours(h))
+        .flat_map(|group| {
+            group["hooks"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|h| is_ours(h))
+                .map(move |hook| (group, hook))
+        })
         .collect()
 }
 

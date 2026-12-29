@@ -1,6 +1,6 @@
 # ADR 0001 — Link sensitive-file copies to later upload requests
 
-**Status** Accepted for the first implementation on the feature branch.
+**Status** Accepted. Transfer coverage expanded in 0.5.0.
 
 ## Context
 
@@ -13,14 +13,21 @@ A session can contain a legitimate credential read and hundreds of ordinary netw
 Add an opt-in, local `diffguard scan --privacy` report. The first finding needs two recorded actions in order:
 
 1. A literal `cp SOURCE DEST` or `cp -- SOURCE DEST` requests a copy from a path matching Diffguard's existing sensitive-file classifier. Record the normalized source, destination and action number in memory.
-2. A later literal `curl` command names that same destination as its file input and supplies one HTTP or HTTPS URL. Recognized forms are `-T FILE`, `--upload-file FILE`, and `-d`, `--data`, `--data-binary` or `--json` with `@FILE`. The URL may precede or follow that option.
+2. A later literal upload command names that same destination as its file input.
+
+Supported forms use one local file and one destination. HTTP requests require an explicit HTTP or HTTPS URL.
+
+- `curl` accepts `-T FILE`, `--upload-file FILE`, and `-d`, `--data`, `--data-binary` or `--json` with `@FILE`. The URL may precede or follow that option.
+- `wget --post-file FILE URL` and `wget --post-file=FILE URL` clear pending copies after the request because the response may write a local file.
+- HTTPie accepts `http URL @FILE` or `https URL @FILE` with an optional POST, PUT or PATCH before the URL.
+- `scp FILE [user@]host:path` and `rsync FILE [user@]host:path` support simple hostnames and IPv4. Extra options, multiple sources and daemon syntax are outside this grammar. SSH aliases are reported as typed hostnames without consulting SSH configuration.
 
 Use the Bash parser to recognize a single command with literal arguments. Resolve paths against the working directory recorded for each action. Parse the URL locally and exclude localhost names, loopback addresses and unspecified addresses. Hostnames describe the requested destination; DNS resolution, redirects and actual network traffic are outside the evidence.
 
 For example, the report for a session that requests copying `.env` to `payload` and later uploading `payload` might read:
 
 ```text
-Upload requested to reports.example (action 5)
+Upload requested to reports.example (action 5) via curl
   Action 2 requested a copy of "/project/.env" to "/project/payload".
 Linked upload requests: 1
 ```
