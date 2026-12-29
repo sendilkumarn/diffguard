@@ -38,6 +38,9 @@ enum Command {
         /// Show requested uploads linked to earlier copies of sensitive files
         #[arg(long, conflicts_with_all = ["compare", "mode"])]
         privacy: bool,
+        /// Emit a single JSON report
+        #[arg(long)]
+        json: bool,
         /// Where the sessions are [default: ~/.claude/projects]
         #[arg(long)]
         path: Option<PathBuf>,
@@ -74,7 +77,11 @@ enum Command {
         project: bool,
     },
     /// Check that the connection to Claude Code works
-    Doctor,
+    Doctor {
+        /// Emit a single JSON report
+        #[arg(long)]
+        json: bool,
+    },
     /// Show what was recently asked about or blocked
     Log {
         #[arg(short, long, default_value_t = 20)]
@@ -89,14 +96,14 @@ pub fn run() -> ExitCode {
     let result = match Cli::parse().command {
         // Has its own error handling, because for it an error must block.
         Command::Check => return check::run(),
-        Command::Scan { mode, path, examples, compare, privacy } => {
-            scan::run(mode, path, examples, compare, privacy)
+        Command::Scan { mode, path, examples, compare, privacy, json } => {
+            scan::run(mode, path, examples, compare, privacy, json)
         }
         Command::Explain { command } => explain(command),
         Command::Ports { all, json } => ports::run(all, json),
         Command::Init { project, mode, dry_run } => setup::init(project, mode, dry_run),
         Command::Uninstall { project } => setup::uninstall(project),
-        Command::Doctor => match setup::doctor() {
+        Command::Doctor { json } => match setup::doctor(json) {
             Ok(true) => Ok(()),
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),

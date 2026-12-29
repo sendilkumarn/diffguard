@@ -1,5 +1,13 @@
 # Changelog
 
+## 0.5.0 (unreleased)
+
+- `scan --privacy` links recorded sensitive-file copies to later upload requests through
+  curl, wget, scp, rsync and HTTPie. Live hook decisions stay unchanged.
+- `scan --json` supports ordinary scans, privacy reports and policy comparisons.
+- `doctor --json` reports individual checks. Doctor now detects mismatched hook matchers,
+  command types and failure settings and suggests how to refresh the installation.
+
 ## 0.4.0 (2026-12-28)
 
 Installable without a Rust toolchain, and narrower where it used to be all-or-nothing. A rule you

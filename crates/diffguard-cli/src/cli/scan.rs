@@ -7,6 +7,7 @@ use diffguard::effects::{AnalysisReport, Finding, analyze_findings};
 use diffguard::{Action, Context, Kind, Mode, Rules, Verdict};
 
 use super::{Result, home, load_rules, word};
+use serde_json::{Value, json};
 
 /// What earlier actions in a session tell us about later ones.
 #[derive(Default)]
@@ -21,6 +22,7 @@ pub fn run(
     examples: usize,
     compare: Option<PathBuf>,
     privacy: bool,
+    json: bool,
 ) -> Result<()> {
     let home = home()?;
     let path = path.unwrap_or_else(|| PathBuf::from(&home).join(".claude/projects"));
@@ -29,20 +31,45 @@ pub fn run(
 
     let mut out = io::stdout().lock();
     let total = history.actions.len();
-    writeln!(
-        out,
-        "Checked {total} actions in {} session files. Nothing was changed or sent.",
-        history.files
-    )?;
-    if history.unreadable_lines + history.unreadable_files > 0 {
+    let mut summary = json!({
+        "schema_version": 1, "actions":total, "files":history.files,
+        "unreadable_lines":history.unreadable_lines,"unreadable_files":history.unreadable_files
+    });
+    if !json {
         writeln!(
             out,
-            "Skipped {} unreadable lines and {} unreadable files.",
-            history.unreadable_lines, history.unreadable_files
+            "Checked {total} actions in {} session files. Nothing was changed or sent.",
+            history.files
         )?;
+        if history.unreadable_lines + history.unreadable_files > 0 {
+            writeln!(
+                out,
+                "Skipped {} unreadable lines and {} unreadable files.",
+                history.unreadable_lines, history.unreadable_files
+            )?;
+        }
     }
     if privacy {
-        return Ok(super::privacy::report(&mut out, &history.actions, &segments, &home, examples)?);
+        let report = super::privacy::report(&history.actions, &segments, &home, examples);
+        if json {
+            summary["privacy"] = serde_json::to_value(report)?;
+            writeln!(out, "{summary}")?;
+        } else {
+            for upload in report.examples {
+                writeln!(
+                    out,
+                    "Upload requested to {} (action {}) via {}",
+                    upload.host, upload.upload_action, upload.tool
+                )?;
+                writeln!(
+                    out,
+                    "  Action {} requested a copy of {:?} to {:?}.",
+                    upload.copy_action, upload.source, upload.path
+                )?;
+            }
+            writeln!(out, "Linked upload requests: {}", report.count)?;
+        }
+        return Ok(());
     }
     let mut rules = load_rules(&home, None)?;
     if let Some(mode) = mode {
@@ -63,14 +90,57 @@ pub fn run(
         .collect();
 
     if let Some(proposed) = proposed {
-        compare_rules(&mut out, &judged, &rules, &proposed, examples)?;
+        let changes = compare_rules(&judged, &rules, &proposed);
+        if json {
+            summary["changes"] = Value::Array(
+                changes
+                    .iter()
+                    .map(|((before, after, kind), hits)| {
+                        json!({
+                            "before":word(*before),"after":word(*after),"kind":kind,
+                            "count":hits.len(),"examples":action_numbers(hits,examples)
+                        })
+                    })
+                    .collect(),
+            );
+            writeln!(out, "{summary}")?;
+        } else {
+            show_changes(&mut out, changes, examples)?;
+        }
+        return Ok(());
+    }
+    let found = findings(&judged, &rules);
+    if json {
+        summary["mode"] = json!(rules.mode().name());
+        summary["findings"] = Value::Array(found.iter().map(|((verdict,kind),hits)| json!({
+            "verdict":word(verdict.0),"kind":kind,"count":hits.len(),"examples":action_numbers(hits,examples)
+        })).collect());
+        summary["modes"] = Value::Array(
+            Mode::ALL
+                .into_iter()
+                .map(|mode| {
+                    let (ask, block) = mode_counts(&judged, mode);
+                    json!({"mode":mode.name(),"ask":ask,"block":block})
+                })
+                .collect(),
+        );
+        summary["ports"] = Value::Array(
+            port_hits(&judged)
+                .map(|(kind, hits)| {
+                    json!({
+                        "kind":kind,"count":hits.len(),"examples":action_numbers(&hits,examples)
+                    })
+                })
+                .collect(),
+        );
+        writeln!(out, "{summary}")?;
         return Ok(());
     }
     if total == 0 {
         return Ok(());
     }
     modes(&mut out, &judged)?;
-    findings(&mut out, &judged, &rules, examples)?;
+    show_findings(&mut out, &found, &rules, examples)?;
     ports(&mut out, &judged, examples)?;
     writeln!(out, "\nThese are actions the agent asked for. Some may have been denied or failed.")?;
     Ok(())
@@ -108,26 +178,37 @@ fn replay(r: &Recorded, session: &mut Session, home: &str) -> Vec<Finding> {
     effects
 }
 
+fn mode_counts(judged: &[(&Recorded, Vec<Finding>)], mode: Mode) -> (usize, usize) {
+    let rules = Rules::from_mode(mode);
+    let mut ask = 0;
+    let mut block = 0;
+    for (_, effects) in judged {
+        match strongest(effects, &rules).map(|(verdict, _)| verdict) {
+            Some(Verdict::Ask) => ask += 1,
+            Some(Verdict::Block) => block += 1,
+            _ => {}
+        }
+    }
+    (ask, block)
+}
+
 fn modes(out: &mut impl Write, judged: &[(&Recorded, Vec<Finding>)]) -> io::Result<()> {
     writeln!(out, "\nHow often each mode would have stepped in:")?;
     for mode in Mode::ALL {
-        let rules = Rules::from_mode(mode);
-        let mut ask = 0;
-        let mut block = 0;
-        for (_, effects) in judged {
-            match strongest(effects, &rules).map(|(verdict, _)| verdict) {
-                Some(Verdict::Ask) => ask += 1,
-                Some(Verdict::Block) => block += 1,
-                _ => {}
-            }
-        }
+        let (ask, block) = mode_counts(judged, mode);
         let share = 100.0 * (ask + block) as f64 / judged.len() as f64;
         writeln!(out, "  {:<9} {ask:>5} ask  {block:>4} block  ({share:.1}%)", mode.name())?;
     }
     Ok(())
 }
 
-type Hits<'a> = Vec<(&'a Recorded, &'a Finding)>;
+type Hits<'a> = Vec<(usize, &'a Recorded, &'a Finding)>;
+type Changes<'a> = BTreeMap<(Verdict, Verdict, Kind), Hits<'a>>;
+type Findings<'a> = BTreeMap<(std::cmp::Reverse<Verdict>, Kind), Hits<'a>>;
+
+fn action_numbers(hits: &Hits, examples: usize) -> Vec<usize> {
+    hits.iter().rev().take(examples).map(|(number, _, _)| *number).collect()
+}
 
 /// Match the first reason returned by judge when effects share the highest verdict.
 fn strongest<'a>(effects: &'a [Finding], rules: &Rules) -> Option<(Verdict, &'a Finding)> {
@@ -135,15 +216,13 @@ fn strongest<'a>(effects: &'a [Finding], rules: &Rules) -> Option<(Verdict, &'a 
 }
 
 /// Count each changed action once, using its strongest reason on the stricter side.
-fn compare_rules(
-    out: &mut impl Write,
-    judged: &[(&Recorded, Vec<Finding>)],
+fn compare_rules<'a>(
+    judged: &'a [(&Recorded, Vec<Finding>)],
     current: &Rules,
     proposed: &Rules,
-    examples: usize,
-) -> io::Result<()> {
-    let mut changes: BTreeMap<(Verdict, Verdict, Kind), Hits> = BTreeMap::new();
-    for (recorded, effects) in judged {
+) -> Changes<'a> {
+    let mut changes = Changes::new();
+    for (index, (recorded, effects)) in judged.iter().enumerate() {
         let (Some((before, old_reason)), Some((after, new_reason))) =
             (strongest(effects, current), strongest(effects, proposed))
         else {
@@ -151,9 +230,17 @@ fn compare_rules(
         };
         if before != after {
             let reason = if before > after { old_reason } else { new_reason };
-            changes.entry((before, after, reason.kind)).or_default().push((recorded, reason));
+            changes.entry((before, after, reason.kind)).or_default().push((
+                index + 1,
+                recorded,
+                reason,
+            ));
         }
     }
+    changes
+}
+
+fn show_changes(out: &mut impl Write, changes: Changes, examples: usize) -> io::Result<()> {
     writeln!(out, "Changed decisions (current user rules -> proposed user rules):")?;
     if changes.is_empty() {
         writeln!(out, "  none")?;
@@ -172,27 +259,31 @@ fn compare_rules(
     Ok(())
 }
 
-fn findings(
-    out: &mut impl Write,
-    judged: &[(&Recorded, Vec<Finding>)],
-    rules: &Rules,
-    examples: usize,
-) -> io::Result<()> {
-    let mut found: BTreeMap<(std::cmp::Reverse<Verdict>, Kind), Hits> = BTreeMap::new();
-    for (recorded, effects) in judged {
+fn findings<'a>(judged: &'a [(&Recorded, Vec<Finding>)], rules: &Rules) -> Findings<'a> {
+    let mut found = Findings::new();
+    for (index, (recorded, effects)) in judged.iter().enumerate() {
         for effect in effects {
             let verdict = effect.verdict(rules);
             if verdict != Verdict::Silent {
                 let key = (std::cmp::Reverse(verdict), effect.kind);
-                found.entry(key).or_default().push((recorded, effect));
+                found.entry(key).or_default().push((index + 1, recorded, effect));
             }
         }
     }
+    found
+}
+
+fn show_findings(
+    out: &mut impl Write,
+    found: &Findings,
+    rules: &Rules,
+    examples: usize,
+) -> io::Result<()> {
     writeln!(out, "\nWhat your rules ({} mode) would flag:", rules.mode().name())?;
     if found.is_empty() {
         writeln!(out, "  nothing")?;
     }
-    for ((verdict, kind), hits) in &found {
+    for ((verdict, kind), hits) in found {
         writeln!(out, "\n  [{}] {} ({})", word(verdict.0), kind.describe(), hits.len())?;
         if *kind == Kind::UnseenCode {
             common_programs(out, hits)?;
@@ -203,6 +294,20 @@ fn findings(
     Ok(())
 }
 
+fn port_hits<'a>(
+    judged: &'a [(&Recorded, Vec<Finding>)],
+) -> impl Iterator<Item = (Kind, Hits<'a>)> {
+    [Kind::PublicAccess, Kind::ExposesPort, Kind::OpensPort].into_iter().filter_map(|kind| {
+        let hits: Hits = judged
+            .iter()
+            .enumerate()
+            .flat_map(|(i, (r, effects))| effects.iter().map(move |e| (i + 1, *r, e)))
+            .filter(|(_, _, e)| e.kind == kind)
+            .collect();
+        (!hits.is_empty()).then_some((kind, hits))
+    })
+}
+
 /// Listed whatever the mode, since a port nobody remembers is easy to miss.
 fn ports(
     out: &mut impl Write,
@@ -211,17 +316,10 @@ fn ports(
 ) -> io::Result<()> {
     writeln!(out, "\nCommands that open ports:")?;
     let mut any = false;
-    for kind in [Kind::PublicAccess, Kind::ExposesPort, Kind::OpensPort] {
-        let hits: Hits = judged
-            .iter()
-            .flat_map(|(r, effects)| effects.iter().map(move |e| (*r, e)))
-            .filter(|(_, e)| e.kind == kind)
-            .collect();
-        if !hits.is_empty() {
-            any = true;
-            writeln!(out, "\n  {} ({})", kind.describe(), hits.len())?;
-            show(out, &hits, examples)?;
-        }
+    for (kind, hits) in port_hits(judged) {
+        any = true;
+        writeln!(out, "\n  {} ({})", kind.describe(), hits.len())?;
+        show(out, &hits, examples)?;
     }
     if !any {
         writeln!(out, "  none recognized")?;
@@ -230,7 +328,7 @@ fn ports(
 }
 
 fn show(out: &mut impl Write, hits: &Hits, examples: usize) -> io::Result<()> {
-    for (r, effect) in hits.iter().rev().take(examples) {
+    for (_, r, effect) in hits.iter().rev().take(examples) {
         let project = r.project.rsplit('/').next().unwrap_or("");
         let session = r.session.rsplit('/').next().unwrap_or(&r.session);
         let session = session.strip_suffix(".jsonl").unwrap_or(session);
@@ -241,7 +339,7 @@ fn show(out: &mut impl Write, hits: &Hits, examples: usize) -> io::Result<()> {
 
 fn common_programs(out: &mut impl Write, hits: &Hits) -> io::Result<()> {
     let mut counts: BTreeMap<&str, usize> = BTreeMap::new();
-    for (_, effect) in hits {
+    for (_, _, effect) in hits {
         *counts.entry(effect.rule_detail()).or_default() += 1;
     }
     let mut counts: Vec<_> = counts.into_iter().collect();
