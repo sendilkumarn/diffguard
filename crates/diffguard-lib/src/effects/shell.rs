@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use tree_sitter::{Node, Parser};
 
 use super::{
-    Analysis, Context, DOWNLOADED, Effect, HOLE, Kind, Signal, SignalKind, heredoc, paths, programs,
+    AnalysisReport, Context, DOWNLOADED, Effect, Finding, HOLE, Kind, Signal, SignalKind, heredoc,
+    paths, programs,
 };
 
 /// Deep nesting would overflow the stack, which aborts and cannot be caught.
@@ -20,30 +21,20 @@ const MAX_STEPS: usize = 100_000;
 const MAX_CODE: usize = 1 << 20;
 const MAX_WORD: usize = 1 << 16;
 
-pub(super) fn analyze(command: &str, ctx: &Context) -> Analysis {
-    let mut vars = HashMap::new();
-    vars.insert("HOME".to_string(), ctx.home.clone());
-    vars.insert("PWD".to_string(), ctx.cwd.clone());
-    vars.insert("TMPDIR".to_string(), "/tmp/tmpdir".to_string());
-    let mut shell = Shell {
-        ctx,
-        scope: Scope { cwd: Some(ctx.cwd.clone()), vars, functions: HashMap::new() },
-        effects: vec![],
-        signals: vec![],
-        written: HashMap::new(),
-        worktrees: vec![],
-        steps: 0,
-        manifest_bytes: 0,
-        nested: 0,
-        depth: 0,
-    };
+pub(super) fn analyze(command: &str, ctx: &Context) -> AnalysisReport<Finding> {
+    let mut shell = Shell::new(ctx);
     // These two characters are ours; from outside they would only confuse.
     shell.run(&command.replace([HOLE, DOWNLOADED], " "));
     let mut seen = HashSet::new();
-    shell.effects.retain(|e| seen.insert((e.kind, e.detail.clone())));
+    shell.effects.retain(|e| seen.insert(e.clone()));
     let mut effects = shell.effects;
-    effects.extend(super::combinations(&effects, &shell.signals));
-    Analysis { effects, signals: shell.signals, written: shell.written, worktrees: shell.worktrees }
+    effects.extend(super::combinations(&effects, &shell.signals).into_iter().map(Finding::from));
+    AnalysisReport {
+        effects,
+        signals: shell.signals,
+        written: shell.written,
+        worktrees: shell.worktrees,
+    }
 }
 
 #[derive(Clone)]
@@ -72,7 +63,7 @@ pub(super) struct Stdin {
 pub(super) struct Shell<'c> {
     pub ctx: &'c Context<'c>,
     scope: Scope,
-    effects: Vec<Effect>,
+    effects: Vec<Finding>,
     signals: Vec<Signal>,
     written: HashMap<String, String>,
     pub worktrees: Vec<String>,
@@ -82,9 +73,50 @@ pub(super) struct Shell<'c> {
     depth: usize,
 }
 
-impl Shell<'_> {
+impl<'c> Shell<'c> {
+    fn new(ctx: &'c Context<'c>) -> Self {
+        let mut vars = HashMap::new();
+        vars.insert("HOME".to_string(), ctx.home.clone());
+        vars.insert("PWD".to_string(), ctx.cwd.clone());
+        vars.insert("TMPDIR".to_string(), "/tmp/tmpdir".to_string());
+        Self {
+            ctx,
+            scope: Scope { cwd: Some(ctx.cwd.clone()), vars, functions: HashMap::new() },
+            effects: vec![],
+            signals: vec![],
+            written: HashMap::new(),
+            worktrees: vec![],
+            steps: 0,
+            manifest_bytes: 0,
+            nested: 0,
+            depth: 0,
+        }
+    }
+
+    /// The container has its own files and shell state. Charge its analysis
+    /// to the same work budget as the surrounding command.
+    pub fn in_container(&mut self, words: &[String], stdin: &Stdin) {
+        self.add(Kind::UnseenCode, "commands in a container");
+        if self.nested >= MAX_NESTED_SHELLS {
+            self.add(Kind::Opaque, "too many nested containers");
+            return;
+        }
+        let ctx = Context::new("/", "/", "/");
+        let mut inner = Shell::new(&ctx);
+        inner.steps = self.steps;
+        inner.nested = self.nested + 1;
+        inner.depth = self.depth;
+        inner.manifest_bytes = self.manifest_bytes;
+        programs::run(&mut inner, words, stdin);
+        self.steps = inner.steps;
+        self.manifest_bytes = inner.manifest_bytes;
+        self.effects.extend(inner.effects.into_iter().filter(|e| {
+            matches!(e.kind, Kind::DatabaseDestroy | Kind::InfraDestroy | Kind::RemoteCode)
+        }));
+    }
+
     pub fn add(&mut self, kind: Kind, detail: impl AsRef<str>) {
-        self.effects.push(Effect::new(kind, paths::show(detail.as_ref())));
+        self.effects.push(Effect::new(kind, paths::show(detail.as_ref())).into());
     }
 
     pub fn signal(&mut self, kind: SignalKind, detail: impl AsRef<str>) {
@@ -92,25 +124,23 @@ impl Shell<'_> {
     }
 
     pub fn delete(&mut self, path: &str, recursive: bool) {
-        self.effects.extend(paths::delete_effect(
-            path,
-            recursive,
-            self.scope.cwd.as_deref(),
-            self.ctx,
-        ));
+        self.effects.extend(
+            paths::delete_effect(path, recursive, self.scope.cwd.as_deref(), self.ctx)
+                .map(Finding::from),
+        );
     }
 
     pub fn permissions(&mut self, path: &str, loosens: bool) {
-        self.effects.extend(paths::permissions_effect(
-            path,
-            loosens,
-            self.scope.cwd.as_deref(),
-            self.ctx,
-        ));
+        self.effects.extend(
+            paths::permissions_effect(path, loosens, self.scope.cwd.as_deref(), self.ctx)
+                .map(Finding::from),
+        );
     }
 
     pub fn write(&mut self, path: &str) {
-        self.effects.extend(paths::write_effect(path, self.scope.cwd.as_deref(), self.ctx));
+        self.effects.extend(
+            paths::write_effect(path, self.scope.cwd.as_deref(), self.ctx).map(Finding::from),
+        );
     }
 
     /// Run `f`, keeping only the kinds of effect that `keep` accepts.
@@ -179,15 +209,20 @@ impl Shell<'_> {
         }
         let Ok(package) = serde_json::from_str::<serde_json::Value>(&text) else { return };
         let scripts = &package["scripts"];
-        if !scripts[event].is_string() {
+        let implicit_start =
+            event == "start" && scripts[event].is_null() && self.script("server.js").is_some();
+        if !scripts[event].is_string() && !implicit_start {
             return;
         }
         for name in [format!("pre{event}"), event.to_owned(), format!("post{event}")] {
-            if let Some(body) = scripts[&name].as_str() {
+            let body = scripts[&name]
+                .as_str()
+                .or_else(|| (implicit_start && name == event).then_some("node server.js"));
+            if let Some(body) = body {
                 let before = self.effects.len();
                 self.run_nested(body);
                 for effect in &mut self.effects[before..] {
-                    effect.detail.push_str(&format!(" (in npm script {})", paths::show(&name)));
+                    effect.annotate(&format!("npm script {}", paths::show(&name)));
                 }
             }
         }
@@ -213,7 +248,7 @@ impl Shell<'_> {
             },
         );
         for effect in &mut self.effects[before..] {
-            effect.detail = format!("{} (in {})", effect.detail, paths::show(&name));
+            effect.annotate(&paths::show(&name));
         }
     }
 

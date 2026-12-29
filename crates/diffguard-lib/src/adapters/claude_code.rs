@@ -116,7 +116,11 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
-fn read_session(path: &Path, history: &mut History, seen: &mut HashSet<String>) -> io::Result<()> {
+fn read_session(
+    path: &Path,
+    history: &mut History,
+    seen: &mut HashSet<(String, String)>,
+) -> io::Result<()> {
     let mut project: Option<String> = None;
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let line = line?;
@@ -135,9 +139,13 @@ fn read_session(path: &Path, history: &mut History, seen: &mut HashSet<String>) 
         let Some(content) = entry.pointer("/message/content").and_then(Value::as_array) else {
             continue;
         };
+        let session = entry["sessionId"]
+            .as_str()
+            .filter(|id| !id.is_empty())
+            .map_or_else(|| path.to_string_lossy(), std::borrow::Cow::Borrowed);
         for block in content.iter().filter(|b| b["type"] == "tool_use") {
             let id = block["id"].as_str().unwrap_or("");
-            if !id.is_empty() && !seen.insert(id.to_string()) {
+            if !id.is_empty() && !seen.insert((session.to_string(), id.to_string())) {
                 continue;
             }
             let name = block["name"].as_str().unwrap_or("");
@@ -147,7 +155,7 @@ fn read_session(path: &Path, history: &mut History, seen: &mut HashSet<String>) 
                     cwd: cwd.clone(),
                     project: project.clone().unwrap_or_default(),
                     date: get("timestamp").chars().take(10).collect(),
-                    session: get("sessionId").chars().take(8).collect(),
+                    session: session.to_string(),
                 });
             }
         }

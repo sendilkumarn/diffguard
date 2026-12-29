@@ -247,6 +247,10 @@ let decision = decide(&action, &ctx, &Rules::from_mode(Mode::Quiet));
 assert_eq!(decision.verdict, Verdict::Block);
 ```
 
+To compare several policies, analyze the action once with `effects::analyze_findings`, then
+pass `&report.effects` and each `Rules` value to `decide::judge_findings`. This preserves
+script names for reporting and matches the verdict and reasons from `decide`.
+
 It never touches files, network or clock itself: anything it needs from disk arrives through
 `Context`.
 

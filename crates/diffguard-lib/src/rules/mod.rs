@@ -131,11 +131,15 @@ pub struct Allow {
 impl Allow {
     /// Whether this allowance covers `effect`. The caller has already checked
     /// that the rule matches.
-    fn covers(&self, effect: &Effect, home: &str) -> bool {
+    fn covers(&self, effect: &Effect, home: &str, rule_detail: &str) -> bool {
         let by_path = effect.target.as_ref().is_some_and(|target| {
             self.paths.iter().any(|p| glob::matches(&expand(p, home), target))
         });
-        by_path || self.commands.iter().any(|c| glob::matches(c, &effect.detail))
+        by_path
+            || self
+                .commands
+                .iter()
+                .any(|c| glob::matches(c, rule_detail) || glob::matches(c, &effect.detail))
     }
 
     /// The reasons this allowance could never do anything, which are far more
@@ -249,15 +253,20 @@ impl Rules {
     }
 
     pub fn verdict(&self, effect: &Effect) -> Verdict {
+        self.verdict_with_detail(effect, &effect.detail)
+    }
+
+    pub(crate) fn verdict_with_detail(&self, effect: &Effect, rule_detail: &str) -> Verdict {
         let kind = effect.kind;
         // An allowance answers for the user's side only. A project's rules are
         // applied afterwards and are not affected by it, so a repository that
         // blocks `force_push` keeps blocking it however the user has scoped
         // their own copy of that rule.
-        if self.allows(effect) {
+        if self.allows_with_detail(effect, rule_detail) {
             return self.project_verdict(kind).unwrap_or(Verdict::Silent);
         }
-        let trusted = kind == Kind::UnseenCode && self.user.trust.contains(&effect.detail);
+        let trusted = kind == Kind::UnseenCode
+            && self.user.trust.iter().any(|name| name == rule_detail || name == &effect.detail);
         let user = if trusted {
             Verdict::Silent
         } else {
@@ -268,11 +277,15 @@ impl Rules {
 
     /// Whether one of the user's allowances covers this effect.
     pub fn allows(&self, effect: &Effect) -> bool {
+        self.allows_with_detail(effect, &effect.detail)
+    }
+
+    pub(crate) fn allows_with_detail(&self, effect: &Effect, rule_detail: &str) -> bool {
         self.user
             .allow
             .iter()
             .filter(|a| a.rule == effect.kind)
-            .any(|a| a.covers(effect, &self.home))
+            .any(|a| a.covers(effect, &self.home, rule_detail))
     }
 
     fn project_verdict(&self, kind: Kind) -> Option<Verdict> {

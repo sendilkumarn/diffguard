@@ -168,13 +168,7 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
         _ if is_interpreter(name) => interpreter(sh, name, &args, stdin),
         "docker" | "podman" | "kubectl" | "docker-compose" if container_exec(&args).is_some() => {
             let inner = container_exec(&args).unwrap_or_default();
-            // Paths inside a container are not paths on this machine, so
-            // judging them against this project would be wrong.
-            sh.only(
-                |k| matches!(k, Kind::DatabaseDestroy | Kind::InfraDestroy | Kind::RemoteCode),
-                |sh| run(sh, &inner, stdin),
-            );
-            sh.add(Kind::UnseenCode, "commands in a container");
+            sh.in_container(&inner, stdin);
         }
         _ if is_function => {}
         _ if first.contains('/') && sh.script(first).is_some() => sh.run_script(first),
