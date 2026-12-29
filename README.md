@@ -1,4 +1,4 @@
-<img align="right" src="docs/assets/diffguard.png" width="128" alt="A turtle carrying a red minus and a green plus on its shell">
+<img align="right" src="https://raw.githubusercontent.com/sendilkumarn/diffguard/30b1ba68964687e756487504357eefe057b8766c/docs/assets/diffguard.png" width="128" alt="A turtle carrying a red minus and a green plus on its shell">
 
 # diffguard
 
