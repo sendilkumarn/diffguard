@@ -1,12 +1,17 @@
 # Changelog
 
-## 0.5.0 (unreleased)
+## 0.5.0 (2026-12-29)
+
+- Preview policy changes with `diffguard scan --compare proposed.toml` before replacing your rules.
+- Inspect npm lifecycle scripts and keep recorded manifests separate across sessions.
 
 - `scan --privacy` links recorded sensitive-file copies to later upload requests through
-  curl, wget, scp, rsync and HTTPie. Live hook decisions stay unchanged.
+  curl, wget, scp, rsync and HTTPie. This report runs only when requested.
 - `scan --json` supports ordinary scans, privacy reports and policy comparisons.
 - `doctor --json` reports individual checks. Doctor now detects mismatched hook matchers,
   command types and failure settings and suggests how to refresh the installation.
+- Prebuilt binaries target Linux x86-64 and ARM64. On macOS, build from source with
+  `cargo install diffguard-cli --version 0.5.0 --locked`.
 
 ## 0.4.0 (2026-12-28)
 
