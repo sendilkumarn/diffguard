@@ -86,8 +86,14 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v4
+      # `pattern` matters. Without it this downloads every artifact in the
+      # run, and `docker` runs alongside, uploading `.dockerbuild` artifacts
+      # of its own as it goes. v0.4.0's first attempt raced them and failed
+      # after five retries; had it won the race it would have published build
+      # records to the release, since the upload below is `dist/*`.
       - uses: actions/download-artifact@v4
         with:
+          pattern: tarballs-*
           merge-multiple: true
           path: dist
       - run: cd dist && sha256sum ./*.tar.gz > SHA256SUMS
