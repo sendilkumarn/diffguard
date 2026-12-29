@@ -46,14 +46,18 @@ def main():
                     "--ro-bind", history, history]
 
         def run(executable, *argv):
+            # Multicall coreutils selects the applet from argv[0]. Keep the
+            # requested name even when /bin/cat resolves to coreutils.
+            program = "/" + executable.name
+            executable = executable.resolve(strict=True)
             return subprocess.run(
-                [*sandbox, *runtime_mounts(executable), "--ro-bind", executable, "/program",
-                 "--", "/program", *argv],
+                [*sandbox, *runtime_mounts(executable), "--ro-bind", executable, program,
+                 "--", program, *argv],
                 stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30,
             )
 
         # A failed sandbox setup must not pass as a successful negative control.
-        cat = Path("/bin/cat").resolve(strict=True)
+        cat = Path("/bin/cat")
         probe = run(cat, transcript)
         assert probe.returncode == 0 and probe.stdout == transcript.read_text(), probe.stderr
         for name in (".env", "staged"):
