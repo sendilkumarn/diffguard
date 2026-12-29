@@ -1,3 +1,5 @@
+<img align="right" src="docs/assets/diffguard.png" width="128" alt="A turtle carrying a red minus and a green plus on its shell">
+
 # diffguard
 
 Catches common dangerous actions by coding agents before they run.
