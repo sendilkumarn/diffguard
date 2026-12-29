@@ -56,6 +56,13 @@ To preview a replacement for your user rules, run `diffguard scan --compare prop
 It shows actions whose final decision would change, grouped by the old decision, new decision,
 and deciding effect. Use `--examples 0` for counts alone. Both sides use user rules only.
 
+Run `diffguard scan --privacy` to look for sensitive files copied with `cp` and later named
+as upload inputs to `curl`. The report shows the two requested actions, paths, and destination
+hostname. The scanner opens the history files and parses their records, which may contain
+sensitive text. It treats paths mentioned in commands as strings and never opens those files.
+Use `--examples 0` for the total. See the [privacy scan ADR](docs/adr/0001-retrospective-privacy-scan.md)
+for supported commands and evidence boundaries.
+
 ## Turn it on
 
 ```bash
@@ -220,9 +227,8 @@ the suite already asserts on, and `cargo test` replays all of it on every commit
   shape is left alone unless its name says it destroys something, in which case it asks. Reporting
   every unrecognised MCP call would ask about all of them.
 - **Judge the agent's own web requests.** Those do not come through a tool call.
-- **Follow a secret across two commands.** Reading a secret and sending it are caught when one
-  command does both. Writing it to a file and sending that file later is not: judging never
-  remembers what an earlier action did.
+- **Enforce across tool calls.** The live hook judges one request at a time. A later
+  `scan --privacy` can link a recorded sensitive-file copy to a subsequent upload request.
 - **Understand PowerShell.** It asks every time.
 - **Stop something determined.** A program can do anything its user can. For real protection, also
   give agents limited credentials, use a sandbox, and keep backups they can't reach.

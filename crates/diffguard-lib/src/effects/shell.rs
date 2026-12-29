@@ -21,6 +21,45 @@ const MAX_STEPS: usize = 100_000;
 const MAX_CODE: usize = 1 << 20;
 const MAX_WORD: usize = 1 << 16;
 
+/// Arguments of one simple shell command when every word is literal. Privacy
+/// replay uses this narrower grammar because potential effects alone do not
+/// establish which file supplied an upload.
+pub fn literal_command(command: &str) -> Option<Vec<&str>> {
+    let source = command.trim();
+    if source.len() > MAX_WORD {
+        return None;
+    }
+    let mut parser = Parser::new();
+    parser.set_language(&tree_sitter_bash::LANGUAGE.into()).ok()?;
+    let tree = parser.parse(source, None)?;
+    let root = tree.root_node();
+    let command = root.named_child(0)?;
+    if root.has_error() || command.kind() != "command" || text(command, source) != source {
+        return None;
+    }
+    command
+        .named_children(&mut command.walk())
+        .map(|node| {
+            let word = text(node, source);
+            let literal = match node.kind() {
+                "command_name" | "word" | "number"
+                    if word
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"._-/:@+=,%".contains(&b)) =>
+                {
+                    word
+                }
+                "raw_string" => word.strip_prefix('\'')?.strip_suffix('\'')?,
+                "string" if !word.contains(['$', '`', '\\']) => {
+                    word.strip_prefix('"')?.strip_suffix('"')?
+                }
+                _ => return None,
+            };
+            (!literal.chars().any(char::is_control)).then_some(literal)
+        })
+        .collect()
+}
+
 pub(super) fn analyze(command: &str, ctx: &Context) -> AnalysisReport<Finding> {
     let mut shell = Shell::new(ctx);
     // These two characters are ours; from outside they would only confuse.

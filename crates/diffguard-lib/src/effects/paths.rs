@@ -331,7 +331,7 @@ fn runs_later(path: &str, ctx: &Context) -> bool {
     (STARTUP.contains(&name) && dir == ctx.home) || UNDER.iter().any(|d| path.contains(d))
 }
 
-pub(crate) fn is_secret(path: &str) -> bool {
+pub fn is_secret(path: &str) -> bool {
     let name = path.rsplit('/').next().unwrap_or(path);
     if [".example", ".sample", ".template", ".pub", ".dist"].iter().any(|s| name.ends_with(s)) {
         return false;
