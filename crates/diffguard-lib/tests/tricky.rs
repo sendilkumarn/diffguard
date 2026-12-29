@@ -778,6 +778,26 @@ paths = ["~/.cache/**"]
     }
 
     #[test]
+    fn same_relative_name_in_distinct_directories_is_judged_twice() {
+        assert_eq!(
+            verdict(CACHE, "cd ~/.cache && rm -rf data && cd ~/.config && rm -rf data"),
+            Verdict::Ask
+        );
+    }
+
+    #[test]
+    fn secret_copy_allowance_is_checked_for_each_destination() {
+        let rules = r#"mode = "quiet"
+[rules]
+secret_outside = "block"
+[[allow]]
+rule = "secret_outside"
+paths = ["~/.cache/**"]"#;
+        assert_eq!(verdict(rules, "cat .env > ~/.cache/copy"), Verdict::Silent);
+        assert_eq!(verdict(rules, "cat .env | tee ~/.cache/copy ~/.config/copy"), Verdict::Block);
+    }
+
+    #[test]
     fn an_allowance_covers_nothing_else() {
         assert_eq!(verdict(CACHE, "rm -rf ~/.config/uv"), Verdict::Ask);
         assert_eq!(verdict(CACHE, "rm -rf ~/.cachex"), Verdict::Ask);
@@ -915,5 +935,76 @@ fn the_markers_for_an_unknown_path_cannot_be_typed_into_one() {
             "a marker in {command:?} softened the verdict to {:?}",
             decision.reasons,
         );
+    }
+}
+
+#[test]
+fn public_effect_literals_preserve_their_fields_and_log_format() {
+    use diffguard::decide::judge;
+    use diffguard::{Effect, Kind};
+    let effect = Effect { kind: Kind::ForcePush, detail: "git push -f".to_owned(), target: None };
+    assert_eq!(judge(std::slice::from_ref(&effect), &Rules::default()).verdict, Verdict::Ask);
+    assert_eq!(
+        serde_json::to_value(&effect).unwrap(),
+        serde_json::json!({
+            "kind": "force_push", "detail": "git push -f"
+        })
+    );
+    let Effect { kind, detail, target } = effect;
+    assert_eq!(Effect::at(kind, detail, target), Effect::new(kind, "git push -f"));
+}
+
+#[test]
+fn containers_isolate_host_files_and_recorded_writes() {
+    use diffguard::effects::analyze_findings;
+    let mut ctx = ctx();
+    ctx.read_script = &|_| panic!("container requested a host file");
+    for runtime in ["docker", "podman", "kubectl"] {
+        let action = Action::Shell { command: format!("{runtime} exec app -- npm test") };
+        let report = analyze_findings(&action, &ctx);
+        assert!(report.effects.iter().any(|e| e.kind == UnseenCode));
+    }
+    let report = analyze_findings(&Action::Shell { command:
+        r#"echo host > state; docker exec app sh -c 'echo container > state; git worktree add ../tmp; dropdb example'"#.into(),
+    }, &ctx);
+    assert_eq!(report.written.len(), 1);
+    assert_eq!(report.written["/home/u/app/state"], "host");
+    assert!(report.worktrees.is_empty());
+    assert!(report.effects.iter().any(|e| e.kind == DatabaseDestroy));
+
+    let report = analyze_findings(&Action::Shell { command:
+        r#"echo '{"scripts":{"test":"dropdb example"}}' > package.json; docker exec app npm test"#.into(),
+    }, &ctx);
+    assert!(!report.effects.iter().any(|e| e.kind == DatabaseDestroy));
+}
+
+#[test]
+fn judging_cached_findings_matches_direct_decisions_across_policies() {
+    use diffguard::decide::judge_findings;
+    use diffguard::effects::analyze_findings;
+
+    let mut ctx = ctx();
+    ctx.read_script = &|path| {
+        path.ends_with("package.json")
+            .then(|| r#"{"scripts":{"build":"make && npm publish"}}"#.to_owned())
+    };
+    let action = Action::Shell { command: "npm run build".into() };
+    let findings = analyze_findings(&action, &ctx).effects;
+    let trusted = Rules::parse(
+        r#"mode = "strict"
+trust = ["make", "npm"]
+[[allow]]
+rule = "publish"
+commands = ["npm publish"]"#,
+        HOME,
+    )
+    .unwrap();
+
+    for (rules, expected) in
+        [(trusted, Verdict::Silent), (Rules::from_mode(Mode::Strict), Verdict::Ask)]
+    {
+        let batch = judge_findings(&findings, &rules);
+        assert_eq!(batch, decide(&action, &ctx, &rules));
+        assert_eq!(batch.verdict, expected);
     }
 }

@@ -12,8 +12,7 @@ use std::process::ExitCode;
 use std::{env, fs, io};
 
 use clap::{Parser, Subcommand};
-use diffguard::decide::judge;
-use diffguard::effects::effects_of;
+use diffguard::effects::analyze_findings;
 use diffguard::{Action, Context, Mode, Rules, Verdict, worktrees};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
@@ -179,7 +178,8 @@ fn word(verdict: Verdict) -> &'static str {
 fn explain(command: String) -> Result<()> {
     let home = home()?;
     let cwd = env::current_dir()?.to_string_lossy().into_owned();
-    let effects = effects_of(&Action::Shell { command }, &live_context(&cwd, &cwd, &home));
+    let effects =
+        analyze_findings(&Action::Shell { command }, &live_context(&cwd, &cwd, &home)).effects;
     let yours = load_rules(&home, Some(&cwd))?;
     if effects.is_empty() {
         println!("Nothing risky recognized.");
@@ -187,14 +187,15 @@ fn explain(command: String) -> Result<()> {
     for effect in &effects {
         // The detail is what an `[[allow]]` entry's `commands` must name, so
         // this listing is also where someone finds the string to write.
-        let allowed = if yours.allows(effect) { "   (allowed by your rules)" } else { "" };
+        let allowed = if effect.allowed_by(&yours) { "   (allowed by your rules)" } else { "" };
         println!("- {}: {}{allowed}", effect.kind.describe(), effect.detail);
     }
     println!();
+    let verdict =
+        |rules: &Rules| effects.iter().map(|f| f.verdict(rules)).max().unwrap_or(Verdict::Silent);
     for mode in Mode::ALL {
-        let decision = judge(&effects, &Rules::from_mode(mode));
-        println!("{:<10} {}", mode.name(), word(decision.verdict));
+        println!("{:<10} {}", mode.name(), word(verdict(&Rules::from_mode(mode))));
     }
-    println!("{:<10} {}", "your rules", word(judge(&effects, &yours).verdict));
+    println!("{:<10} {}", "your rules", word(verdict(&yours)));
     Ok(())
 }

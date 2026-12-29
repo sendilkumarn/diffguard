@@ -1,7 +1,7 @@
 //! The pure core: an action in, a verdict out.
 
 use crate::Action;
-use crate::effects::{Context, Effect, effects_of};
+use crate::effects::{Context, Effect, Finding, analyze_findings};
 use crate::rules::{Rules, Verdict};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -12,16 +12,24 @@ pub struct Decision {
 }
 
 pub fn decide(action: &Action, ctx: &Context, rules: &Rules) -> Decision {
-    judge(&effects_of(action, ctx), rules)
+    judge_findings(&analyze_findings(action, ctx).effects, rules)
 }
 
-/// Apply rules to effects already worked out. The strictest one wins.
+/// Apply a policy to analyzed findings, retaining script context during rule matching.
+/// Reuse the same findings to evaluate additional policies without parsing the action again.
+pub fn judge_findings(findings: &[Finding], rules: &Rules) -> Decision {
+    decision(findings.iter().map(|f| (f.verdict(rules), &**f)))
+}
+
+/// Judge plain effects by their displayed details. For results identical to [`decide`]
+/// on nested scripts, pass [`analyze_findings`] results to [`judge_findings`].
 pub fn judge(effects: &[Effect], rules: &Rules) -> Decision {
-    let mut reasons: Vec<_> = effects
-        .iter()
-        .map(|e| (rules.verdict(e), e.clone()))
-        .filter(|(v, _)| *v != Verdict::Silent)
-        .collect();
+    decision(effects.iter().map(|e| (rules.verdict(e), e)))
+}
+
+fn decision<'a>(judged: impl Iterator<Item = (Verdict, &'a Effect)>) -> Decision {
+    let mut reasons: Vec<_> =
+        judged.filter(|(v, _)| *v != Verdict::Silent).map(|(v, e)| (v, e.clone())).collect();
     reasons.sort_by_key(|(v, _)| std::cmp::Reverse(*v));
     Decision { verdict: reasons.first().map_or(Verdict::Silent, |(v, _)| *v), reasons }
 }

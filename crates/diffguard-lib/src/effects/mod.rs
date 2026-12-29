@@ -117,7 +117,7 @@ pub enum SignalKind {
     SendsData,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize)]
 pub struct Effect {
     pub kind: Kind,
     /// Short and specific, e.g. a path. Never the whole command, which may hold secrets.
@@ -136,12 +136,59 @@ pub struct Effect {
 impl Effect {
     /// An effect about no particular path.
     pub fn new(kind: Kind, detail: impl Into<String>) -> Self {
-        Effect { kind, detail: detail.into(), target: None }
+        Self::at(kind, detail, None)
     }
 
     /// An effect about `target`, an already-resolved absolute path.
     pub fn at(kind: Kind, detail: impl Into<String>, target: Option<String>) -> Self {
         Effect { kind, detail: detail.into(), target }
+    }
+}
+
+/// An analyzed effect with the rule-matching detail preserved across script annotations.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Finding {
+    effect: Effect,
+    plain_detail: Option<String>,
+}
+
+impl From<Effect> for Finding {
+    fn from(effect: Effect) -> Self {
+        Self { effect, plain_detail: None }
+    }
+}
+
+impl std::ops::Deref for Finding {
+    type Target = Effect;
+
+    fn deref(&self) -> &Effect {
+        &self.effect
+    }
+}
+
+impl Finding {
+    /// Return the public effect, including script labels in its display detail.
+    /// Evaluate rules before conversion when they depend on the underlying program name.
+    pub fn into_effect(self) -> Effect {
+        self.effect
+    }
+
+    pub fn verdict(&self, rules: &crate::Rules) -> crate::Verdict {
+        rules.verdict_with_detail(self, self.rule_detail())
+    }
+
+    pub fn allowed_by(&self, rules: &crate::Rules) -> bool {
+        rules.allows_with_detail(self, self.rule_detail())
+    }
+
+    pub(crate) fn annotate(&mut self, source: &str) {
+        self.plain_detail.get_or_insert_with(|| self.effect.detail.clone());
+        self.effect.detail.push_str(&format!(" (in {source})"));
+    }
+
+    /// The recognized program or action before display-only script annotations.
+    pub fn rule_detail(&self) -> &str {
+        self.plain_detail.as_deref().unwrap_or(&self.detail)
     }
 }
 
@@ -158,6 +205,11 @@ pub struct Context<'a> {
 }
 
 impl Context<'_> {
+    /// Resolve a tool's path using the same working directory as the analyzer.
+    pub fn resolve_path(&self, path: &str) -> Option<String> {
+        paths::resolve(path, Some(&self.cwd), &self.home)
+    }
+
     pub fn new(cwd: &str, project: &str, home: &str) -> Self {
         Context {
             cwd: cwd.into(),
@@ -170,9 +222,12 @@ impl Context<'_> {
 }
 
 /// Everything learned from one action.
-#[derive(Debug, Clone, Default)]
-pub struct Analysis {
-    pub effects: Vec<Effect>,
+pub type Analysis = AnalysisReport<Effect>;
+
+/// Effects and replay state produced by analyzing one action.
+#[derive(Debug, Clone)]
+pub struct AnalysisReport<E> {
+    pub effects: Vec<E>,
     /// Facts that only matter next to an effect. See [`Signal`].
     pub signals: Vec<Signal>,
     /// Files whose new contents are known, by absolute path.
@@ -181,19 +236,48 @@ pub struct Analysis {
     pub worktrees: Vec<String>,
 }
 
+impl<E> Default for AnalysisReport<E> {
+    fn default() -> Self {
+        Self {
+            effects: Vec::new(),
+            signals: Vec::new(),
+            written: HashMap::new(),
+            worktrees: Vec::new(),
+        }
+    }
+}
+
+impl<E> AnalysisReport<E> {
+    fn map_effects<T>(self, convert: impl FnMut(E) -> T) -> AnalysisReport<T> {
+        AnalysisReport {
+            effects: self.effects.into_iter().map(convert).collect(),
+            signals: self.signals,
+            written: self.written,
+            worktrees: self.worktrees,
+        }
+    }
+}
+
+/// Return effects with human-readable detail. Use [`analyze_findings`] when
+/// applying multiple policies to an action that can contain scripts.
 pub fn effects_of(action: &Action, ctx: &Context) -> Vec<Effect> {
     analyze(action, ctx).effects
 }
 
 pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
-    match action {
-        Action::Shell { command } => shell::analyze(command, ctx),
+    analyze_findings(action, ctx).map_effects(Finding::into_effect)
+}
+
+/// Analyze an action for policy evaluation, retaining its script context.
+pub fn analyze_findings(action: &Action, ctx: &Context) -> AnalysisReport<Finding> {
+    let report = match action {
+        Action::Shell { command } => return shell::analyze(command, ctx),
         Action::WriteFile { path, content } => Analysis {
             effects: paths::write_effect(path, Some(&ctx.cwd), ctx).into_iter().collect(),
             signals: vec![],
             written: content
                 .clone()
-                .and_then(|text| Some((paths::resolve(path, Some(&ctx.cwd), &ctx.home)?, text)))
+                .and_then(|text| Some((ctx.resolve_path(path)?, text)))
                 .into_iter()
                 .collect(),
             worktrees: vec![],
@@ -209,13 +293,14 @@ pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
             ..Default::default()
         },
         Action::Unreadable { what } => one(Kind::Opaque, what),
-    }
+    };
+    report.map_effects(Finding::from)
 }
 
 /// Effects that follow from two things being true of the same action. Facts
 /// about what it would do, so they belong here and not in the rules: `decide`
 /// stays a matter of what to do about an effect, not which effects there are.
-pub(crate) fn combinations(effects: &[Effect], signals: &[Signal]) -> Vec<Effect> {
+pub(crate) fn combinations(effects: &[Finding], signals: &[Signal]) -> Vec<Effect> {
     let mut out = Vec::new();
     let of = |kind| effects.iter().find(move |e| e.kind == kind);
     let secret = of(Kind::ReadSecret);
@@ -231,14 +316,14 @@ pub(crate) fn combinations(effects: &[Effect], signals: &[Signal]) -> Vec<Effect
     // secret escapes a project before it escapes the machine. The temporary
     // directory is not "outside", here as everywhere else, so a copy into it
     // is not caught.
-    if let (Some(secret), Some(written)) = (secret, of(Kind::WriteOutside)) {
-        // Carries the written path's target, so an allowance scoped to a
-        // place can cover the pair just as it covers `write_outside` alone.
-        out.push(Effect::at(
-            Kind::SecretOutside,
-            format!("{} to {}", secret.detail, written.detail),
-            written.target.clone(),
-        ));
+    if let Some(secret) = secret {
+        for written in effects.iter().filter(|e| e.kind == Kind::WriteOutside) {
+            out.push(Effect::at(
+                Kind::SecretOutside,
+                format!("{} to {}", secret.detail, written.detail),
+                written.target.clone(),
+            ));
+        }
     }
 
     // Unread code, as administrator. Either alone is a question; together they

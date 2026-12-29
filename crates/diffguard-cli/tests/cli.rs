@@ -114,6 +114,33 @@ fn npm_hooks_report_the_script_and_preserve_unseen_code_fallback() {
     assert_eq!(decision(&tool(home.path(), "Bash", json!({"command": "npm test"}))), "ask");
 }
 
+#[test]
+fn npm_start_checks_lifecycle_hooks_when_server_js_supplies_the_default() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write(&h.join("app/package.json"), r#"{"scripts":{"poststart":"git push -f"}}"#);
+    let start = || decision(&tool(h, "Bash", json!({"command":"npm start"})));
+    assert_eq!(start(), "silent");
+    write(&h.join("app/server.js"), "");
+    assert_eq!(start(), "ask");
+}
+
+#[test]
+fn npm_context_preserves_trust_and_command_allowances() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write(&h.join("app/package.json"), r#"{"scripts":{"build":"make && npm publish"}}"#);
+    write(
+        &h.join(".config/diffguard/rules.toml"),
+        r#"mode = "strict"
+trust = ["npm", "make"]
+[[allow]]
+rule = "publish"
+commands = ["npm publish"]"#,
+    );
+    assert_eq!(decision(&tool(h, "Bash", json!({"command":"npm run build"}))), "silent");
+}
+
 #[cfg(unix)]
 #[test]
 fn check_does_not_hang_on_a_pipe() {
@@ -389,7 +416,10 @@ fn scan_keeps_npm_manifests_local_to_the_session() {
         &[
             ("Write", json!({"file_path":path, "content":r#"{"scripts":{"test":"git push -f"}}"#})),
             ("Bash", json!({"command":"npm test"})),
-            ("Edit", json!({"file_path":path, "old_string":"git push -f", "new_string":"echo ok"})),
+            (
+                "Edit",
+                json!({"file_path":"./package.json", "old_string":"git push -f", "new_string":"echo ok"}),
+            ),
             ("Bash", json!({"command":"npm test"})),
         ],
     );
@@ -404,6 +434,63 @@ fn scan_keeps_npm_manifests_local_to_the_session() {
         "{report}"
     );
     assert!(report.contains("(session first)") && !report.contains("(session second)"), "{report}");
+}
+
+#[test]
+fn scan_groups_the_same_program_across_npm_scripts() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write_session(
+        h,
+        "builds",
+        &[
+            (
+                "Write",
+                json!({"file_path":"package.json", "content":r#"{"scripts":{"test":"make","build":"make"}}"#}),
+            ),
+            ("Bash", json!({"command":"npm test"})),
+            ("Bash", json!({"command":"npm run build"})),
+        ],
+    );
+    let output = run(h, &["scan", "--mode", "strict"]);
+    assert!(output.status.success());
+    let report = stdout(&output);
+    assert!(report.contains("mostly: make 2, npm 2"), "{report}");
+}
+
+#[test]
+fn scan_labels_anonymous_sessions_using_the_history_filename() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let entry = json!({
+        "type":"assistant", "cwd":"/project",
+        "message":{"content":[{"type":"tool_use","id":"one","name":"Bash","input":{"command":"git push -f"}}]}
+    });
+    write(&h.join(".claude/projects/p/local.jsonl"), &entry.to_string());
+    let output = run(h, &["scan"]);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("(session local)"));
+}
+
+#[test]
+fn replay_distinguishes_sessions_with_the_same_display_prefix() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    write_session(
+        h,
+        "12345678-first",
+        &[(
+            "Write",
+            json!({
+                "file_path": "package.json", "content": r#"{"scripts":{"test":"git push -f"}}"#
+            }),
+        )],
+    );
+    write_session(h, "12345678-second", &[("Bash", json!({"command":"npm test"}))]);
+    write(&h.join("preview.toml"), "[rules]\nforce_push = 'block'");
+    let output = run(h, &["scan", "--compare", "preview.toml"]);
+    assert!(output.status.success());
+    assert!(stdout(&output).contains("  none"));
 }
 
 #[test]
@@ -510,4 +597,22 @@ fn ports_finds_a_server_left_by_an_agent() {
     assert_eq!(found["exposed"], false);
     assert_eq!(found["process"]["pid"], server.id());
     assert!(found["process"]["agent"].is_string());
+}
+
+#[test]
+fn scan_deduplicates_repeated_tool_ids_only_within_the_same_session() {
+    let home = TempDir::new().unwrap();
+    let dir = home.path().join(".claude/projects/p");
+    for (file, session) in [("a", "first"), ("b", "first"), ("c", "second")] {
+        let entry = json!({
+            "sessionId":session, "cwd":"/project",
+            "message":{"content":[{"type":"tool_use","id":"shared","name":"Bash","input":{"command":"git push -f"}}]}
+        });
+        write(&dir.join(format!("{file}.jsonl")), &entry.to_string());
+    }
+    let output = run(home.path(), &["scan"]);
+    assert!(output.status.success());
+    let report = stdout(&output);
+    assert!(report.contains("Checked 2 actions"), "{report}");
+    assert!(report.contains("(session first)") && report.contains("(session second)"), "{report}");
 }
