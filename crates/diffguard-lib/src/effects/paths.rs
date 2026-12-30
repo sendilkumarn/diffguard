@@ -576,4 +576,26 @@ mod tests {
         assert!(!runs_later("/etc/systemd/system.conf", &c));
         assert!(!runs_later("/home/u/app/src/main.rs", &c));
     }
+
+    #[test]
+    fn edge_cases_for_hole_parent_outside_permissions_and_dash_write() {
+        let c = ctx();
+        // Climbing out of a HOLE cannot be resolved.
+        assert_eq!(resolve(&format!("/a/{HOLE}/.."), Some("/home/u/app"), "/home/u"), None);
+        // HOLE under an Outside path stays Outside.
+        assert_eq!(
+            place(&format!("/home/u/other/{HOLE}"), Some("/home/u/app"), &c),
+            Place::Outside
+        );
+        // permissions_effect on unresolvable or non-critical outside path is None.
+        assert_eq!(permissions_effect(&format!("{HOLE}"), true, Some("/home/u/app"), &c), None);
+        assert_eq!(permissions_effect("/home/u/other", true, Some("/home/u/app"), &c), None);
+        // write_effect to `-` (stdout) is None.
+        assert_eq!(write_effect("-", Some("/home/u/app"), &c), None);
+        // A path carrying DOWNLOADED does not get a resolved `target`.
+        let eff =
+            delete_effect(&format!("/home/u/other/{DOWNLOADED}"), false, Some("/home/u/app"), &c)
+                .unwrap();
+        assert_eq!(eff.target, None);
+    }
 }

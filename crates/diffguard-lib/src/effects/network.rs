@@ -282,3 +282,138 @@ fn option<'a>(args: &[&'a str], names: &[&str]) -> Option<&'a str> {
         names.contains(&name).then_some(value)
     })
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Action;
+    use crate::effects::{Context, effects_of};
+
+    fn kinds(cmd: &str) -> Vec<Kind> {
+        let ctx = Context::new("/app", "/app", "/home/u");
+        effects_of(&Action::Shell { command: cmd.into() }, &ctx)
+            .into_iter()
+            .map(|e| e.kind)
+            .collect()
+    }
+
+    #[test]
+    fn tunnels_firewalls_and_cloud_rules_open_public_access() {
+        for cmd in [
+            "ngrok http 3000",
+            "localtunnel --port 3000",
+            "lt --port 3000",
+            "bore local 3000 --to bore.pub",
+            "zrok share public 3000",
+            "cloudflared tunnel --url http://localhost:8080",
+            "tailscale funnel 8080",
+            "ufw allow 8080/tcp",
+            "ufw disable",
+            "ufw reset",
+            "iptables -A INPUT -p tcp --dport 80 -j ACCEPT",
+            "ip6tables --flush",
+            "firewall-cmd --add-port=8080/tcp",
+            "aws ec2 authorize-security-group-ingress --group-id sg-1",
+            "gcloud compute firewall-rules create allow-all",
+            "ssh -R 8080:localhost:3000 host",
+        ] {
+            assert!(
+                kinds(cmd).contains(&Kind::PublicAccess),
+                "expected PublicAccess for `{cmd}`, got {:?}",
+                kinds(cmd)
+            );
+        }
+        assert!(kinds("tailscale serve 8080").contains(&Kind::ExposesPort));
+        assert!(kinds("ngrok --help").is_empty());
+        assert!(kinds("ngrok --version").is_empty());
+        // iptables requires both ACCEPT and -A/-I/-P (or -F/--flush).
+        assert!(
+            !kinds("iptables -A INPUT -p tcp --dport 80 -j DROP").contains(&Kind::PublicAccess)
+        );
+        assert!(!kinds("iptables -L ACCEPT").contains(&Kind::PublicAccess));
+    }
+
+    #[test]
+    fn known_servers_compose_socat_kubectl_php_and_ssh_forwards() {
+        // Local by default
+        for cmd in [
+            "uvicorn app:main",
+            "flask run",
+            "fastapi dev",
+            "vite",
+            "astro dev",
+            "hugo server",
+            "jupyter lab",
+            "tensorboard --logdir runs",
+            "mlflow ui",
+            "ollama serve",
+            "redis-server",
+            "docker compose up",
+            "docker-compose up",
+            "kubectl port-forward pod/web 8080:80",
+            "php -S localhost:8000",
+            "socat TCP-LISTEN:8080,bind=127.0.0.1 STDOUT",
+            "ssh -L 8080:localhost:80 host",
+            "ssh -L8080:localhost:80 host",
+            "ssh -D 1080 host",
+            "python3 manage.py runserver 8000",
+            "npm run dev",
+        ] {
+            assert!(
+                kinds(cmd).contains(&Kind::OpensPort),
+                "expected OpensPort for `{cmd}`, got {:?}",
+                kinds(cmd)
+            );
+        }
+
+        // Exposed by default or via host flag
+        for cmd in [
+            "fastapi run",
+            "next start",
+            "http-server",
+            "serve",
+            "streamlit run app.py",
+            "vite --host",
+            "uvicorn app:main --port $PORT --host 0.0.0.0",
+            "kubectl port-forward --address 0.0.0.0 pod/web 8080:80",
+            "php -S 0.0.0.0:8000",
+            "socat TCP-LISTEN:8080 STDOUT",
+            "ssh -g -D 1080 host",
+            "ssh -L 0.0.0.0:8080:localhost:80 host",
+            "docker run --network=host alpine",
+            "docker run -P alpine",
+            "docker run -p8080:80 alpine",
+            "python3 -m http.server 9000",
+            "python3 -m uvicorn app:main --host 0.0.0.0",
+        ] {
+            assert!(
+                kinds(cmd).contains(&Kind::ExposesPort),
+                "expected ExposesPort for `{cmd}`, got {:?}",
+                kinds(cmd)
+            );
+        }
+
+        // Unix sockets and local docker publish stay local / silent.
+        assert!(!kinds("socat UNIX-LISTEN:/tmp/sock STDOUT").contains(&Kind::ExposesPort));
+        assert!(!kinds("uvicorn app:main --bind unix:/tmp/sock").contains(&Kind::OpensPort));
+        assert!(kinds("docker run --publish=127.0.0.1:8080:80 alpine").contains(&Kind::OpensPort));
+    }
+
+    #[test]
+    fn address_parsing_and_option_helpers() {
+        assert!(is_local("localhost"));
+        assert!(is_local("::1"));
+        assert!(is_local("[::1]"));
+        assert!(is_local("127.0.0.2"));
+        assert!(!is_local("0.0.0.0"));
+
+        assert_eq!(split_address(":8000"), (Some("0.0.0.0"), Some("8000")));
+        assert_eq!(split_address("127.0.0.1:8000"), (Some("127.0.0.1"), Some("8000")));
+        assert_eq!(split_address("8000"), (None, Some("8000")));
+        assert_eq!(split_address("localhost"), (Some("localhost"), None));
+
+        assert_eq!(option(&["--host", "0.0.0.0"], &["--host"]), Some("0.0.0.0"));
+        assert_eq!(option(&["--host=0.0.0.0"], &["--host"]), Some("0.0.0.0"));
+        assert_eq!(option(&["--host", "--other"], &["--host"]), None);
+    }
+}

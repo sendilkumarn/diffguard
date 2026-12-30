@@ -101,12 +101,39 @@ fn utc(seconds: u64) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::utc;
+    use super::*;
+    use diffguard::{Effect, Kind};
+    use tempfile::TempDir;
 
     #[test]
     fn dates() {
         assert_eq!(utc(0), "1970-01-01 00:00 UTC");
         assert_eq!(utc(951_782_400), "2000-02-29 00:00 UTC");
         assert_eq!(utc(1_798_203_900), "2026-12-25 13:05 UTC");
+    }
+
+    #[test]
+    fn record_writes_jsonl_and_rotates_oversized_log() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        let decision = Decision {
+            verdict: Verdict::Block,
+            reasons: vec![(Verdict::Block, Effect::new(Kind::DeleteCritical, "/"))],
+        };
+        record(home, "sess-1", "/tmp/proj", &decision).unwrap();
+        let log_file = path(home);
+        let text = fs::read_to_string(&log_file).unwrap();
+        let entry: Value = serde_json::from_str(text.trim()).unwrap();
+        assert_eq!(entry["session"], "sess-1");
+        assert_eq!(entry["project"], "/tmp/proj");
+        assert_eq!(entry["verdict"], "block");
+        assert_eq!(entry["effects"][0]["kind"], "delete_critical");
+
+        // Trigger rotation when existing file exceeds MAX_SIZE.
+        fs::write(&log_file, vec![b'x'; (MAX_SIZE + 1) as usize]).unwrap();
+        record(home, "sess-2", "/tmp/proj", &decision).unwrap();
+        assert!(log_file.with_extension("old.jsonl").exists());
+        let rotated = fs::read_to_string(&log_file).unwrap();
+        assert!(rotated.contains("sess-2"));
     }
 }

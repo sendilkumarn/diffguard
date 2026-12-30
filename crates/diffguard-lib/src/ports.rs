@@ -345,4 +345,35 @@ mod tests {
         assert!(open_port("::".parse().unwrap(), 1, None).exposed);
         assert!(open_port("192.168.1.5".parse().unwrap(), 1, None).exposed);
     }
+
+    #[test]
+    fn recognizes_all_agent_programs() {
+        for name in ["claude", "codex", "agy", "antigravity"] {
+            assert!(is_agent_program(name, "/usr/bin/other"));
+            assert!(is_agent_program("node", &format!("/usr/local/bin/{name}")));
+        }
+        assert!(is_agent_program("node", "/Users/u/.local/share/claude/versions/2.0/bin"));
+        assert!(!is_agent_program("python3", "/usr/bin/python3"));
+    }
+
+    #[test]
+    fn lsof_skips_malformed_lines() {
+        let sockets = "\npnotanumber\ncapp\nxignored\nnno_colon\nnnot_an_ip:80\nn127.0.0.1:notaport\nn127.0.0.1:9000\n";
+        let processes = "badline\n  abc 1 /bin/sh\n";
+        let ports = lsof::ports(sockets, processes);
+        assert_eq!(ports.len(), 1);
+        assert_eq!(ports[0].port, 9000);
+        assert!(!ports[0].exposed);
+    }
+
+    #[test]
+    fn list_returns_sorted_deduplicated_ports() {
+        // Exercises `list()` and the platform implementation without failing if restricted.
+        if let Ok(ports) = list() {
+            for pair in ports.windows(2) {
+                assert!((pair[0].port, pair[0].address) <= (pair[1].port, pair[1].address));
+                assert_ne!(pair[0], pair[1]);
+            }
+        }
+    }
 }

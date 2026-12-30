@@ -287,4 +287,101 @@ mod tests {
             json!({"decision": "deny", "reason": "nope"})
         );
     }
+
+    #[test]
+    fn handles_mcp_variants_aliases_and_unreadable_inputs() {
+        assert_eq!(
+            action_from_tool("mcp__fs__delete_file", &json!({"path": "/tmp/x"})),
+            Some(Action::DeleteFile { path: "/tmp/x".into(), recursive: false })
+        );
+        assert_eq!(
+            action_from_tool(
+                "call_mcp_tool",
+                &json!({"tool_name": "run_command", "arguments": {"command": "id"}})
+            ),
+            Some(Action::Shell { command: "id".into() })
+        );
+        assert_eq!(
+            action_from_tool("call_mcp_tool", &json!({"ServerName": "s"})),
+            Some(Action::Unreadable { what: "call_mcp_tool call we can't read".into() })
+        );
+        assert_eq!(
+            action_from_tool("write_to_file", &json!({"TargetFile": "/a/b", "CodeContent": "hi"})),
+            Some(Action::WriteFile { path: "/a/b".into(), content: Some("hi".into()) })
+        );
+        assert_eq!(
+            action_from_tool("replace_file_content", &json!({"TargetFile": "/a/b"})),
+            Some(Action::WriteFile { path: "/a/b".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool("view_file", &json!({"AbsolutePath": "/a/b"})),
+            Some(Action::ReadFile { path: "/a/b".into() })
+        );
+        assert_eq!(
+            action_from_tool("run_command", &json!({})),
+            Some(Action::Unreadable { what: "run_command call we can't read".into() })
+        );
+        assert_eq!(decode_transcript_args(&json!("plain")), json!("plain"));
+        assert_eq!(
+            decode_transcript_args(&json!({"k": "not-json", "n": 3})),
+            json!({"k": "not-json", "n": 3})
+        );
+    }
+
+    #[test]
+    fn reads_history_deduplicating_full_transcript_and_tracking_segments() {
+        let dir = std::env::temp_dir().join(format!("diffguard-agy-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let logs = dir.join("conv-123/.system_generated/logs");
+        fs::create_dir_all(&logs).unwrap();
+
+        let compact = concat!(
+            "\n",
+            "{not json\n",
+            r#"{"workspacePaths":["/proj"],"created_at":"2026-05-01T10:00:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"ls\""}},{"name":"search_web","args":{"query":"\"x\""}}]}"#,
+            "\n",
+            r#"{"created_at":"2026-05-01T10:01:00Z","no_tools":true}"#,
+            "\n"
+        );
+        fs::write(logs.join("transcript.jsonl"), compact).unwrap();
+        // Should be skipped because transcript.jsonl exists in the same directory;
+        // use a different command so reading it by mistake would fail the assertion.
+        fs::write(
+            logs.join("transcript_full.jsonl"),
+            r#"{"cwd":"/proj","created_at":"2026-05-01T10:00:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"rm -rf /\""}}]}"#,
+        )
+        .unwrap();
+        // A directory with ONLY transcript_full.jsonl must still be read.
+        let full_only = dir.join("conv-full/.system_generated/logs");
+        fs::create_dir_all(&full_only).unwrap();
+        fs::write(
+            full_only.join("transcript_full.jsonl"),
+            r#"{"cwd":"/full","created_at":"2026-05-03T00:00:00Z","tool_calls":[{"name":"run_command","args":{"CommandLine":"\"pwd\""}}]}"#,
+        )
+        .unwrap();
+        // A standalone jsonl outside `.system_generated` exercises the session_id_for fallback.
+        let standalone = dir.join("other.jsonl");
+        fs::write(
+            &standalone,
+            r#"{"cwd":"/other","created_at":"2026-05-02T00:00:00Z","tool_calls":[{"name":"read_file","args":{"Path":"\"/other/.env\""}}]}"#,
+        )
+        .unwrap();
+
+        let (history, segments) = read_history_segments(&dir).unwrap();
+        assert_eq!(history.files, 3);
+        assert_eq!(history.unreadable_lines, 1);
+        assert_eq!(history.actions.len(), 3);
+        assert_eq!(history.actions[0].session, "conv-123");
+        assert_eq!(history.actions[0].action, Action::Shell { command: "ls".into() });
+        assert_eq!(history.actions[0].project, "/proj");
+        assert_eq!(history.actions[0].date, "2026-05-01");
+        assert_eq!(history.actions[1].session, "conv-full");
+        assert_eq!(history.actions[1].action, Action::Shell { command: "pwd".into() });
+        assert_eq!(history.actions[2].session, standalone.to_string_lossy());
+        assert!(!segments.is_empty());
+
+        let plain = read_history(&dir).unwrap();
+        assert_eq!(plain.actions.len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
