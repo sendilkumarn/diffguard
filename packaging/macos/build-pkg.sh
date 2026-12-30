@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 
-VERSION="${VERSION:-0.5.0}"
+VERSION="${VERSION:-0.6.0}"
 ARCH="${ARCH:-$(uname -m)}"
 BINARY="${BINARY:-target/release/diffguard}"
 OUT_DIR="${OUT_DIR:-dist}"

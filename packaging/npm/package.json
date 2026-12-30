@@ -1,6 +1,6 @@
 {
   "name": "@sendilkumarn/diffguard",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "Catches common dangerous actions by coding agents before they run",
   "license": "Apache-2.0",
   "repository": {

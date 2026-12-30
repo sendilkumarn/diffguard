@@ -1,6 +1,6 @@
 # Maintainer: Sendil Kumar N <https://github.com/sendilkumarn/diffguard>
 pkgname=diffguard
-pkgver=0.5.0
+pkgver=0.6.0
 pkgrel=1
 pkgdesc="Catches common dangerous actions by coding agents before they run"
 arch=('x86_64' 'aarch64')
