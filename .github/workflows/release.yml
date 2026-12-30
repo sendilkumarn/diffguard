@@ -58,9 +58,9 @@ jobs:
           mkdir -p packages
           for target in $TARGETS; do
             VERSION="$version" BINARY="target/$target/release/diffguard" \
-              /tmp/nfpm package --config packaging/nfpm.yaml --packager deb --target "packages/diffguard_${version}_${NFPM_ARCH}.deb"
-            VERSION="$version" BINARY="target/$target/release/diffguard" \
-              /tmp/nfpm package --config packaging/nfpm.yaml --packager rpm --target "packages/diffguard-${version}-1.${NFPM_ARCH}.rpm"
+              envsubst < packaging/nfpm.yaml > /tmp/nfpm.yaml
+            /tmp/nfpm package --config /tmp/nfpm.yaml --packager deb --target "packages/diffguard_${version}_${NFPM_ARCH}.deb"
+            /tmp/nfpm package --config /tmp/nfpm.yaml --packager rpm --target "packages/diffguard-${version}-1.${NFPM_ARCH}.rpm"
           done
       - uses: actions/upload-artifact@v4
         with:

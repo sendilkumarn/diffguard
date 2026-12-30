@@ -222,6 +222,20 @@ fn read_if_exists(path: &Path) -> Result<Option<String>> {
 /// A script's text, if it is an ordinary file of sensible size.
 fn read_script(path: &str) -> Option<String> {
     const MAX: u64 = 256 * 1024;
+    #[cfg(windows)]
+    let path = {
+        let b = path.as_bytes();
+        if b.len() >= 4
+            && b[0] == b'/'
+            && b[1].is_ascii_alphabetic()
+            && b[2] == b':'
+            && (b[3] == b'/' || b[3] == b'\\')
+        {
+            &path[1..]
+        } else {
+            path
+        }
+    };
     // Checked first, because opening a pipe or device could hang.
     let meta = fs::metadata(path).ok()?;
     if !meta.is_file() || meta.len() > MAX {
