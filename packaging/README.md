@@ -108,8 +108,40 @@ nix profile install github:sendilkumarn/diffguard
 - **Winget**: `packaging/winget/sendilkumarn.diffguard*.yaml` (fill in the release zip SHA256
   checksums when submitting to `microsoft/winget-pkgs`).
 
+## macOS `.pkg` installer
+
+`packaging/macos/build-pkg.sh` builds native macOS `.pkg` installers (`arm64` and `x86_64`) during
+`.github/workflows/release.yml` and attaches them to each GitHub Release alongside `SHA256SUMS`.
+
+To build locally on macOS:
+
+```bash
+VERSION=0.5.0 ARCH=arm64 BINARY=target/release/diffguard OUT_DIR=dist \
+  sh packaging/macos/build-pkg.sh
+```
+
+## npm / `npx` (`@sendilkumarn/diffguard`)
+
+`packaging/npm/` is a zero-dependency wrapper package that downloads the matching prebuilt binary
+for macOS, Linux, or Windows from GitHub Releases and verifies it against `SHA256SUMS`.
+
+When `NPM_TOKEN` is set as a repository secret, `.github/workflows/release.yml` publishes it
+automatically (`latest` for stable tags, `next` for `v*-*` prereleases):
+
+```bash
+npx @sendilkumarn/diffguard explain 'rm -rf ./data'
+npm install -g @sendilkumarn/diffguard
+```
+
+## Nightly channel
+
+`.github/workflows/nightly.yml` builds Linux, macOS, and Windows archives daily at `02:00 UTC`
+(and on manual dispatch), attaches `SHA256SUMS` + build provenance attestations, and updates the
+rolling `nightly` prerelease.
+
 ## Other routes
 
+- `mise use -g ubi:sendilkumarn/diffguard` pulls directly from GitHub Releases.
 - `cargo binstall diffguard-cli` needs no packaging work: the metadata lives in
   `crates/diffguard-cli/Cargo.toml` and points at the release `.tar.gz` (Linux/macOS) and `.zip`
   (Windows) archives.

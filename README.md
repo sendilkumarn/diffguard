@@ -16,6 +16,8 @@ steering one, that is trying to get around it. See [what it can't do](#what-it-c
 
 ```bash
 brew install sendilkumarn/diffguard/diffguard      # macOS & Linux
+npx @sendilkumarn/diffguard --help                 # npm / npx (macOS, Linux, Windows)
+mise use -g ubi:sendilkumarn/diffguard             # mise / ubi
 cargo binstall diffguard-cli                       # a release build, no toolchain needed
 cargo install diffguard-cli                        # builds from source
 curl -fsSL https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.sh | sh
@@ -29,6 +31,7 @@ irm https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.ps1 | 
 
 Linux packages and other ecosystems:
 
+- **macOS `.pkg` installer**: attached to [the releases page](https://github.com/sendilkumarn/diffguard/releases) for Apple Silicon (`arm64`) and Intel (`x86_64`).
 - **Debian/Ubuntu (`.deb`) & Fedora/RHEL (`.rpm`)**: attached to [the releases page](https://github.com/sendilkumarn/diffguard/releases) for `amd64` and `arm64`.
 - **Flatpak**: `packaging/flatpak/io.github.sendilkumarn.diffguard.yml`
 - **Snap**: `snap/snapcraft.yaml`
@@ -36,6 +39,7 @@ Linux packages and other ecosystems:
 - **Nix**: `nix run github:sendilkumarn/diffguard` / `nix profile install github:sendilkumarn/diffguard`
 - **Scoop & Winget (Windows)**: `packaging/scoop/diffguard.json` and `packaging/winget/`
 - **Docker**: `ghcr.io/sendilkumarn/diffguard`
+- **Nightly builds**: rolling `nightly` prerelease on [the releases page](https://github.com/sendilkumarn/diffguard/releases/tag/nightly)
 
 See [packaging/README.md](packaging/README.md) for build and submission details.
 
