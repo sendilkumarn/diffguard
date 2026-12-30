@@ -568,7 +568,9 @@ fn worktrees_are_found_from_either_side() {
     let canon = |found: Vec<String>| -> Vec<String> {
         found
             .into_iter()
-            .map(|p| fs::canonicalize(&p).unwrap_or_else(|_| p.into()).to_string_lossy().into_owned())
+            .map(|p| {
+                fs::canonicalize(&p).unwrap_or_else(|_| p.into()).to_string_lossy().into_owned()
+            })
             .collect()
     };
     assert_eq!(canon(diffguard::worktrees::find(&main)), expected);

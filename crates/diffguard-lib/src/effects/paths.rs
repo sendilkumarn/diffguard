@@ -42,6 +42,22 @@ fn is_windows_drive(path: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
+/// Normalizes a root directory (`cwd`, `project`, or `home`) to match `resolve()`.
+/// Leaves Unix paths unchanged (aside from trimming trailing `/` when `trim_slash` is true).
+pub(crate) fn normalize_root(path: &str, trim_slash: bool) -> String {
+    if is_windows_drive(path) {
+        let mut s = format!("/{}", path.replace('\\', "/"));
+        while s.len() > 3 && s.ends_with('/') {
+            s.pop();
+        }
+        s
+    } else if trim_slash {
+        path.trim_end_matches('/').into()
+    } else {
+        path.into()
+    }
+}
+
 /// Absolute form of `path` with `.` and `..` resolved, or None if unknowable.
 pub(crate) fn resolve(path: &str, cwd: Option<&str>, home: &str) -> Option<String> {
     let full = if path == "~" {
