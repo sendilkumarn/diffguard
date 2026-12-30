@@ -1,0 +1,143 @@
+name: Nightly
+
+on:
+  schedule:
+    # Daily at 02:00 UTC
+    - cron: '0 2 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-linux:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest, name: linux-amd64, target: x86_64-unknown-linux-musl }
+          - { os: ubuntu-24.04-arm, name: linux-arm64, target: aarch64-unknown-linux-musl }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y musl-tools
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target "$TARGET"
+          rustup default stable
+      - run: cargo test --workspace --locked
+      - name: Build and package tarball
+        run: |
+          set -euo pipefail
+          cargo build --release --locked -p diffguard-cli --target "$TARGET"
+          mkdir "diffguard-$TARGET"
+          cp "target/$TARGET/release/diffguard" README.md LICENSE "diffguard-$TARGET/"
+          tar -czf "diffguard-$TARGET.tar.gz" "diffguard-$TARGET"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.name }}
+          path: diffguard-*.tar.gz
+
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    env:
+      TARGETS: "aarch64-apple-darwin x86_64-apple-darwin"
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          set -euo pipefail
+          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
+          rustup default stable
+      - run: cargo test --workspace --locked
+      - name: Build and package macOS tarballs
+        run: |
+          set -euo pipefail
+          for target in $TARGETS; do
+            cargo build --release --locked -p diffguard-cli --target "$target"
+            mkdir "diffguard-$target"
+            cp "target/$target/release/diffguard" README.md LICENSE "diffguard-$target/"
+            tar -czf "diffguard-$target.tar.gz" "diffguard-$target"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-macos
+          path: diffguard-*.tar.gz
+
+  build-windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { target: x86_64-pc-windows-msvc, name: windows-amd64 }
+          - { target: aarch64-pc-windows-msvc, name: windows-arm64 }
+    runs-on: windows-latest
+    timeout-minutes: 30
+    env:
+      TARGET: ${{ matrix.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        shell: pwsh
+        run: |
+          rustup toolchain install stable --profile minimal --target $env:TARGET
+          rustup default stable
+      - name: Run tests (native x86_64)
+        if: matrix.target == 'x86_64-pc-windows-msvc'
+        shell: pwsh
+        run: cargo test --workspace --locked
+      - name: Build and package Windows zip
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p diffguard-cli --target $env:TARGET
+          $dir = "diffguard-$env:TARGET"
+          New-Item -ItemType Directory -Path $dir -Force | Out-Null
+          Copy-Item "target\$env:TARGET\release\diffguard.exe" $dir
+          Copy-Item README.md, LICENSE $dir
+          Compress-Archive -Path $dir -DestinationPath "$dir.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nightly-${{ matrix.name }}
+          path: diffguard-*.zip
+
+  publish:
+    needs: [build-linux, build-macos, build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: nightly-*
+          merge-multiple: true
+          path: dist
+      - name: Compute SHA256SUMS
+        run: |
+          set -euo pipefail
+          cd dist
+          sha256sum ./*.tar.gz ./*.zip > SHA256SUMS
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.zip
+      - name: Update rolling nightly tag
+        run: |
+          git tag -f nightly HEAD
+          git push -f origin nightly
+      - name: Publish Nightly Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: nightly
+          name: Nightly Build
+          body: "Automated rolling nightly build from `main` (${{ github.sha }})."
+          prerelease: true
+          files: dist/*
