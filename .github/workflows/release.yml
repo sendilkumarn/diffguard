@@ -70,45 +70,6 @@ jobs:
             packages/*.deb
             packages/*.rpm
 
-  build-macos:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      TARGETS: "aarch64-apple-darwin x86_64-apple-darwin"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Check that the tag matches the version
-        run: grep -qx "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
-      - name: Install Rust
-        run: |
-          set -euo pipefail
-          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
-          rustup default stable
-      - run: cargo test --workspace --locked
-      - name: Build and package macOS tarballs and .pkg installers
-        run: |
-          set -euo pipefail
-          version="${GITHUB_REF_NAME#v}"
-          mkdir -p packages
-          for target in $TARGETS; do
-            cargo build --release --locked -p diffguard-cli --target "$target"
-            mkdir "diffguard-$target"
-            cp "target/$target/release/diffguard" README.md LICENSE "diffguard-$target/"
-            tar -czf "diffguard-$target.tar.gz" "diffguard-$target"
-            case "$target" in
-              aarch64-apple-darwin) pkg_arch="arm64" ;;
-              x86_64-apple-darwin)  pkg_arch="x86_64" ;;
-            esac
-            VERSION="$version" ARCH="$pkg_arch" BINARY="target/$target/release/diffguard" OUT_DIR=packages \
-              sh packaging/macos/build-pkg.sh
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: release-macos
-          path: |
-            diffguard-*.tar.gz
-            packages/*.pkg
-
   build-windows:
     strategy:
       fail-fast: false
@@ -153,7 +114,7 @@ jobs:
           path: diffguard-*.zip
 
   publish:
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -179,7 +140,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum ./*.tar.gz ./*.zip ./*.deb ./*.rpm ./*.pkg > SHA256SUMS
+          sha256sum ./*.tar.gz ./*.zip ./*.deb ./*.rpm > SHA256SUMS
       # What a checksum cannot say is where the file came from. A tool whose
       # whole subject is unverified code should not ask to be trusted on a
       # hash alone, so each artifact gets a provenance attestation tying it to
@@ -192,7 +153,6 @@ jobs:
             dist/*.zip
             dist/*.deb
             dist/*.rpm
-            dist/*.pkg
       # The signature covers SHA256SUMS, which covers every archive/package, so one
       # verification is enough for whichever file you downloaded:
       #   cosign verify-blob SHA256SUMS \
@@ -212,8 +172,6 @@ jobs:
           for file in \
             diffguard-x86_64-unknown-linux-musl.tar.gz \
             diffguard-aarch64-unknown-linux-musl.tar.gz \
-            diffguard-aarch64-apple-darwin.tar.gz \
-            diffguard-x86_64-apple-darwin.tar.gz \
             diffguard-x86_64-pc-windows-msvc.zip \
             diffguard-aarch64-pc-windows-msvc.zip; do
             if [ ! -f "dist/$file" ]; then
