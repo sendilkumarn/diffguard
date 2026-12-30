@@ -565,12 +565,20 @@ fn worktrees_are_found_from_either_side() {
     git(&main, &["commit", "-q", "--allow-empty", "-m", "x"]);
     git(&main, &["worktree", "add", "-q", "../side"]);
     let expected = [main.to_string_lossy(), root.join("side").to_string_lossy()].map(String::from);
-    assert_eq!(diffguard::worktrees::find(&main), expected);
-    assert_eq!(diffguard::worktrees::find(&root.join("side")), expected);
+    let canon = |found: Vec<String>| -> Vec<String> {
+        found
+            .into_iter()
+            .map(|p| {
+                fs::canonicalize(&p).unwrap_or_else(|_| p.into()).to_string_lossy().into_owned()
+            })
+            .collect()
+    };
+    assert_eq!(canon(diffguard::worktrees::find(&main)), expected);
+    assert_eq!(canon(diffguard::worktrees::find(&root.join("side"))), expected);
 
     // An entry whose folder doesn't point back is ignored.
     write(&main.join(".git/worktrees/fake/gitdir"), &format!("{}/.git\n", root.display()));
-    assert_eq!(diffguard::worktrees::find(&main), expected);
+    assert_eq!(canon(diffguard::worktrees::find(&main)), expected);
 }
 
 #[cfg(target_os = "linux")]

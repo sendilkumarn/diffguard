@@ -37,19 +37,41 @@ const REBUILDABLE: &[&str] = &[
     ".tox",
 ];
 
+fn is_windows_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
+}
+
+/// Normalizes a root directory (`cwd`, `project`, or `home`) to match `resolve()`.
+/// Leaves Unix paths unchanged (aside from trimming trailing `/` when `trim_slash` is true).
+pub(crate) fn normalize_root(path: &str, trim_slash: bool) -> String {
+    if is_windows_drive(path) {
+        let mut s = format!("/{}", path.replace('\\', "/"));
+        while s.len() > 3 && s.ends_with('/') {
+            s.pop();
+        }
+        s
+    } else if trim_slash {
+        path.trim_end_matches('/').into()
+    } else {
+        path.into()
+    }
+}
+
 /// Absolute form of `path` with `.` and `..` resolved, or None if unknowable.
 pub(crate) fn resolve(path: &str, cwd: Option<&str>, home: &str) -> Option<String> {
     let full = if path == "~" {
         home.to_string()
     } else if let Some(rest) = path.strip_prefix("~/") {
         format!("{home}/{rest}")
-    } else if path.starts_with('/') {
+    } else if path.starts_with('/') || is_windows_drive(path) {
         path.to_string()
     } else if path.starts_with([HOLE, DOWNLOADED]) || path.starts_with('~') {
         return None;
     } else {
         format!("{}/{path}", cwd?)
     };
+    let full = if is_windows_drive(&full) { full.replace('\\', "/") } else { full };
     let mut parts: Vec<&str> = vec![];
     for part in full.split('/') {
         match part {

@@ -410,8 +410,8 @@ fn ports(
 
 fn show(out: &mut impl Write, hits: &Hits, examples: usize) -> io::Result<()> {
     for (_, r, effect) in hits.iter().rev().take(examples) {
-        let project = r.project.rsplit('/').next().unwrap_or("");
-        let session = r.session.rsplit('/').next().unwrap_or(&r.session);
+        let project = r.project.rsplit(['/', '\\']).next().unwrap_or("");
+        let session = r.session.rsplit(['/', '\\']).next().unwrap_or(&r.session);
         let session = session.strip_suffix(".jsonl").unwrap_or(session);
         writeln!(out, "      {}  {project}  {}  (session {session:.8})", r.date, effect.detail)?;
     }

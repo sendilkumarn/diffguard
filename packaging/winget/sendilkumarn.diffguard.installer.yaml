@@ -1,6 +1,6 @@
 # yaml-language-server: $schema=https://aka.ms/winget-manifest.installer.1.6.0.schema.json
 PackageIdentifier: sendilkumarn.diffguard
-PackageVersion: 0.5.0
+PackageVersion: 0.6.0
 InstallerType: zip
 NestedInstallerType: portable
 NestedInstallerFiles:
@@ -8,13 +8,13 @@ NestedInstallerFiles:
     PortableCommandAlias: diffguard
 Installers:
   - Architecture: x64
-    InstallerUrl: https://github.com/sendilkumarn/diffguard/releases/download/v0.5.0/diffguard-x86_64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/sendilkumarn/diffguard/releases/download/v0.6.0/diffguard-x86_64-pc-windows-msvc.zip
     InstallerSha256: REPLACE_WITH_X64_ZIP_SHA256
     NestedInstallerFiles:
       - RelativeFilePath: diffguard-x86_64-pc-windows-msvc\diffguard.exe
         PortableCommandAlias: diffguard
   - Architecture: arm64
-    InstallerUrl: https://github.com/sendilkumarn/diffguard/releases/download/v0.5.0/diffguard-aarch64-pc-windows-msvc.zip
+    InstallerUrl: https://github.com/sendilkumarn/diffguard/releases/download/v0.6.0/diffguard-aarch64-pc-windows-msvc.zip
     InstallerSha256: REPLACE_WITH_ARM64_ZIP_SHA256
     NestedInstallerFiles:
       - RelativeFilePath: diffguard-aarch64-pc-windows-msvc\diffguard.exe

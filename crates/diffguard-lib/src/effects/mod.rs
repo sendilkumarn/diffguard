@@ -215,9 +215,9 @@ impl Context<'_> {
 
     pub fn new(cwd: &str, project: &str, home: &str) -> Self {
         Context {
-            cwd: cwd.into(),
-            project: project.into(),
-            home: home.trim_end_matches('/').into(),
+            cwd: paths::normalize_root(cwd, false),
+            project: paths::normalize_root(project, false),
+            home: paths::normalize_root(home, true),
             worktrees: vec![],
             read_script: &|_| None,
         }

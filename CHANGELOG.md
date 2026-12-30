@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.6.0 (2026-12-30)
+
+### Added
+- **OpenAI Codex CLI & Antigravity (`agy`) integrations**: `diffguard init`, `uninstall`, `doctor`, `check`, and `scan --agent codex|agy|all` now support Codex CLI and Antigravity alongside Claude Code.
+- **Expanded cross-platform packaging & release channels**:
+  - Prebuilt macOS (`aarch64`, `x86_64`) tarballs & `.pkg` installers, Linux `.deb` & `.rpm` packages (via nFPM), and Windows (`x86_64`, `aarch64`) `.zip` archives.
+  - Packaging manifests for Flatpak, Snap, Arch Linux (AUR), Nix (`flake.nix`), Windows Scoop & Winget, and `install.ps1`.
+  - npm / `npx` wrapper package (`@sendilkumarn/diffguard`) and `mise` / `ubi` support.
+  - Multi-arch GHCR container images with GitHub Artifact Attestations and a daily rolling `nightly` prerelease channel.
+- **Test & mutation hardening**: comprehensive per-file unit tests across the workspace verified against mutation testing.
+
 ## 0.5.0 (2026-12-29)
 
 - Preview policy changes with `diffguard scan --compare proposed.toml` before replacing your rules.

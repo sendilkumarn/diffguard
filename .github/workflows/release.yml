@@ -58,9 +58,9 @@ jobs:
           mkdir -p packages
           for target in $TARGETS; do
             VERSION="$version" BINARY="target/$target/release/diffguard" \
-              /tmp/nfpm package --config packaging/nfpm.yaml --packager deb --target "packages/diffguard_${version}_${NFPM_ARCH}.deb"
-            VERSION="$version" BINARY="target/$target/release/diffguard" \
-              /tmp/nfpm package --config packaging/nfpm.yaml --packager rpm --target "packages/diffguard-${version}-1.${NFPM_ARCH}.rpm"
+              envsubst < packaging/nfpm.yaml > /tmp/nfpm.yaml
+            /tmp/nfpm package --config /tmp/nfpm.yaml --packager deb --target "packages/diffguard_${version}_${NFPM_ARCH}.deb"
+            /tmp/nfpm package --config /tmp/nfpm.yaml --packager rpm --target "packages/diffguard-${version}-1.${NFPM_ARCH}.rpm"
           done
       - uses: actions/upload-artifact@v4
         with:
@@ -85,19 +85,29 @@ jobs:
           rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
           rustup default stable
       - run: cargo test --workspace --locked
-      - name: Build and package macOS tarballs
+      - name: Build and package macOS tarballs and .pkg installers
         run: |
           set -euo pipefail
+          version="${GITHUB_REF_NAME#v}"
+          mkdir -p packages
           for target in $TARGETS; do
             cargo build --release --locked -p diffguard-cli --target "$target"
             mkdir "diffguard-$target"
             cp "target/$target/release/diffguard" README.md LICENSE "diffguard-$target/"
             tar -czf "diffguard-$target.tar.gz" "diffguard-$target"
+            case "$target" in
+              aarch64-apple-darwin) pkg_arch="arm64" ;;
+              x86_64-apple-darwin)  pkg_arch="x86_64" ;;
+            esac
+            VERSION="$version" ARCH="$pkg_arch" BINARY="target/$target/release/diffguard" OUT_DIR=packages \
+              sh packaging/macos/build-pkg.sh
           done
       - uses: actions/upload-artifact@v4
         with:
           name: release-macos
-          path: diffguard-*.tar.gz
+          path: |
+            diffguard-*.tar.gz
+            packages/*.pkg
 
   build-windows:
     strategy:
@@ -169,7 +179,7 @@ jobs:
         run: |
           set -euo pipefail
           cd dist
-          sha256sum ./*.tar.gz ./*.zip ./*.deb ./*.rpm > SHA256SUMS
+          sha256sum ./*.tar.gz ./*.zip ./*.deb ./*.rpm ./*.pkg > SHA256SUMS
       # What a checksum cannot say is where the file came from. A tool whose
       # whole subject is unverified code should not ask to be trusted on a
       # hash alone, so each artifact gets a provenance attestation tying it to
@@ -182,6 +192,7 @@ jobs:
             dist/*.zip
             dist/*.deb
             dist/*.rpm
+            dist/*.pkg
       # The signature covers SHA256SUMS, which covers every archive/package, so one
       # verification is enough for whichever file you downloaded:
       #   cosign verify-blob SHA256SUMS \
@@ -262,6 +273,8 @@ jobs:
     permissions:
       contents: read
       packages: write
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
@@ -287,7 +300,8 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=semver,pattern={{major}}.{{minor}}
-      - uses: docker/build-push-action@v7
+      - id: push
+        uses: docker/build-push-action@v7
         with:
           context: .
           target: prebuilt
@@ -295,3 +309,37 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+      - name: Attest container image provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-name: ghcr.io/${{ github.repository }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
+
+  publish-npm:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          registry-url: https://registry.npmjs.org
+      - name: Publish @sendilkumarn/diffguard (if configured)
+        working-directory: packaging/npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [ -z "${NODE_AUTH_TOKEN:-}" ]; then
+            echo "NPM_TOKEN not configured; skipping npm publish."
+            exit 0
+          fi
+          version="${TAG#v}"
+          npm version "$version" --no-git-tag-version --allow-same-version
+          dist_tag="latest"
+          if [[ "$TAG" == *-* ]]; then
+            dist_tag="next"
+          fi
+          npm publish --access public --tag "$dist_tag"
