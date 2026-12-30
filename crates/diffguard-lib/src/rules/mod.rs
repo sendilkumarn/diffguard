@@ -294,3 +294,140 @@ impl Rules {
             .and_then(|p| p.rules.get(&kind).copied().or_else(|| p.mode.map(|m| m.verdict(kind))))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mode_names_and_defaults() {
+        assert_eq!(Mode::default(), Mode::Balanced);
+        assert_eq!(Mode::Quiet.name(), "quiet");
+        assert_eq!(Mode::Balanced.name(), "balanced");
+        assert_eq!(Mode::Strict.name(), "strict");
+        assert_eq!(Mode::ALL, [Mode::Quiet, Mode::Balanced, Mode::Strict]);
+    }
+
+    #[test]
+    fn set_mode_and_mode_accessor() {
+        let mut rules = Rules::default();
+        assert_eq!(rules.mode(), Mode::Balanced);
+        rules.set_mode(Mode::Strict);
+        assert_eq!(rules.mode(), Mode::Strict);
+        assert_eq!(rules.verdict(&Effect::new(Kind::UnseenCode, "cargo")), Verdict::Ask);
+
+        rules.set_mode(Mode::Quiet);
+        assert_eq!(rules.mode(), Mode::Quiet);
+        assert_eq!(rules.verdict(&Effect::new(Kind::UnseenCode, "cargo")), Verdict::Silent);
+    }
+
+    #[test]
+    fn expand_handles_bare_tilde_slash_and_other_users() {
+        assert_eq!(expand("~", "/home/u"), "/home/u");
+        assert_eq!(expand("~/cache/**", "/home/u"), "/home/u/cache/**");
+        assert_eq!(expand("~other/cache", "/home/u"), "~other/cache");
+        assert_eq!(expand("/var/tmp/**", "/home/u"), "/var/tmp/**");
+    }
+
+    #[test]
+    fn allows_matches_paths_and_commands() {
+        let rules = Rules::parse(
+            r#"
+            mode = "strict"
+            [[allow]]
+            rule = "delete_outside"
+            paths = ["~", "~/.cache/**"]
+            [[allow]]
+            rule = "force_push"
+            commands = ["git push --force"]
+            "#,
+            "/home/u/",
+        )
+        .unwrap();
+
+        let home_exact = Effect::at(Kind::DeleteOutside, "~", Some("/home/u".into()));
+        let cache_file = Effect::at(Kind::DeleteOutside, "x", Some("/home/u/.cache/a/b".into()));
+        let other_file = Effect::at(Kind::DeleteOutside, "x", Some("/etc/hosts".into()));
+        let no_target = Effect::new(Kind::DeleteOutside, "x");
+        assert!(rules.allows(&home_exact));
+        assert!(rules.allows(&cache_file));
+        assert!(!rules.allows(&other_file));
+        assert!(!rules.allows(&no_target));
+        assert_eq!(rules.verdict(&cache_file), Verdict::Silent);
+        assert_eq!(rules.verdict(&other_file), Verdict::Block);
+
+        let fp = Effect::new(Kind::ForcePush, "git push --force");
+        assert!(rules.allows(&fp));
+        assert_eq!(rules.verdict(&fp), Verdict::Silent);
+    }
+
+    #[test]
+    fn allow_validation_rejects_empty_and_relative_paths() {
+        let empty = Rules::parse(
+            r#"
+            [[allow]]
+            rule = "force_push"
+            "#,
+            "/home/u",
+        );
+        assert!(empty.unwrap_err().contains("lists no paths and no commands"));
+
+        let relative = Rules::parse(
+            r#"
+            [[allow]]
+            rule = "delete_outside"
+            paths = ["relative/path"]
+            "#,
+            "/home/u",
+        );
+        assert!(relative.unwrap_err().contains("must start with `/` or `~/`"));
+    }
+
+    #[test]
+    fn tighten_rejects_trust_and_allow_and_only_raises_verdict() {
+        let mut rules = Rules::parse(
+            r#"
+            mode = "quiet"
+            trust = ["cargo"]
+            [[allow]]
+            rule = "force_push"
+            commands = ["git push --force"]
+            "#,
+            "/home/u",
+        )
+        .unwrap();
+
+        assert!(rules.tighten("trust = [\"cargo\"]").is_err());
+        assert!(
+            rules
+                .tighten("[[allow]]\nrule = \"force_push\"\ncommands = [\"git push --force\"]")
+                .is_err()
+        );
+
+        // Project mode = strict overrides user allow and trust.
+        rules.tighten("mode = \"strict\"\n[rules]\nforce_push = \"block\"").unwrap();
+        let fp = Effect::new(Kind::ForcePush, "git push --force");
+        assert!(rules.allows(&fp));
+        assert_eq!(rules.verdict(&fp), Verdict::Block);
+
+        let unseen = Effect::new(Kind::UnseenCode, "cargo");
+        assert_eq!(rules.verdict(&unseen), Verdict::Ask);
+    }
+
+    #[test]
+    fn trust_silences_unseen_code_by_rule_detail_or_effect_detail() {
+        let rules = Rules::parse("mode = \"strict\"\ntrust = [\"pytest\"]", "/home/u").unwrap();
+        let plain = Effect::new(Kind::UnseenCode, "pytest");
+        assert_eq!(rules.verdict(&plain), Verdict::Silent);
+
+        let annotated = Effect::new(Kind::UnseenCode, "pytest (in test.sh)");
+        assert_eq!(rules.verdict_with_detail(&annotated, "pytest"), Verdict::Silent);
+        assert_eq!(rules.verdict_with_detail(&annotated, "other"), Verdict::Ask);
+    }
+
+    #[test]
+    fn name_of_returns_snake_case_rule_name() {
+        assert_eq!(name_of(Kind::DeleteCritical), "delete_critical");
+        assert_eq!(name_of(Kind::UnseenCode), "unseen_code");
+    }
+}

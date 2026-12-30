@@ -429,3 +429,127 @@ fn common_programs(out: &mut impl Write, hits: &Hits) -> io::Result<()> {
     writeln!(out, "      mostly: {}", top.join(", "))?;
     writeln!(out, "      List programs under `trust` in your rules file to stop being asked.")
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diffguard::Effect;
+    use tempfile::TempDir;
+
+    fn rec(action: Action, session: &str) -> Recorded {
+        Recorded {
+            action,
+            cwd: "/home/u/app".into(),
+            project: "/home/u/app".into(),
+            date: "2026-05-01".into(),
+            session: session.into(),
+        }
+    }
+
+    #[test]
+    fn default_history_paths_and_load_history_errors() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        assert!(default_history_path(AgentTarget::Claude, home).ends_with(".claude/projects"));
+        assert!(default_history_path(AgentTarget::Agy, home).ends_with("antigravity-cli/brain"));
+
+        // App fallback when cli brain dir does not exist.
+        let app_brain = tmp.path().join(".gemini/antigravity/brain");
+        std::fs::create_dir_all(&app_brain).unwrap();
+        assert_eq!(default_history_path(AgentTarget::Agy, home), app_brain);
+
+        // --path + --agent all is rejected.
+        let err = load_history(AgentScope::All, Some(tmp.path().to_path_buf()), home).unwrap_err();
+        assert!(err.to_string().contains("--path cannot be combined"));
+
+        // --agent all with no history dirs reports a clear error.
+        let empty_home = TempDir::new().unwrap();
+        let err =
+            load_history(AgentScope::All, None, empty_home.path().to_str().unwrap()).unwrap_err();
+        assert!(err.to_string().contains("no session history found"));
+    }
+
+    #[test]
+    fn replay_tracks_and_clears_scripts_and_worktrees() {
+        let mut session = Session::default();
+        let w = rec(
+            Action::WriteFile { path: "scripts/go.sh".into(), content: Some("rm -rf /".into()) },
+            "s1",
+        );
+        replay(&w, &mut session, "/home/u");
+        assert!(session.scripts.contains_key("/home/u/app/scripts/go.sh"));
+
+        // Running the recorded script surfaces DeleteCritical.
+        let run = rec(Action::Shell { command: "bash scripts/go.sh".into() }, "s1");
+        let effects = replay(&run, &mut session, "/home/u");
+        assert!(effects.iter().any(|e| e.kind == Kind::DeleteCritical));
+
+        // Recursive delete removes scripts under that directory.
+        let del = rec(Action::DeleteFile { path: "scripts".into(), recursive: true }, "s1");
+        replay(&del, &mut session, "/home/u");
+        assert!(session.scripts.is_empty());
+
+        // Single-file delete or content-less write removes that script.
+        replay(&w, &mut session, "/home/u");
+        let overwrite =
+            rec(Action::WriteFile { path: "scripts/go.sh".into(), content: None }, "s1");
+        replay(&overwrite, &mut session, "/home/u");
+        assert!(session.scripts.is_empty());
+    }
+
+    #[test]
+    fn reporting_helpers_format_modes_changes_findings_and_ports() {
+        let r1 = rec(Action::Shell { command: "rm -rf /".into() }, "sessions/abcdef123456.jsonl");
+        let r2 = rec(Action::Shell { command: "vite --host".into() }, "s2");
+        let r3 = rec(Action::Shell { command: "mytool".into() }, "s3");
+
+        let f1 = vec![Finding::from(Effect::new(Kind::DeleteCritical, "/"))];
+        let f2 = vec![Finding::from(Effect::new(Kind::ExposesPort, "vite, port 5173"))];
+        let f3 = vec![Finding::from(Effect::new(Kind::UnseenCode, "mytool"))];
+        let judged = vec![(&r1, f1), (&r2, f2), (&r3, f3)];
+
+        assert_eq!(mode_counts(&judged, Mode::Quiet), (0, 1));
+        assert_eq!(mode_counts(&judged, Mode::Balanced), (1, 1));
+        assert_eq!(mode_counts(&judged, Mode::Strict), (2, 1));
+
+        let mut buf = Vec::new();
+        modes(&mut buf, &judged).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("quiet") && out.contains("balanced") && out.contains("strict"));
+
+        // compare_rules and show_changes
+        let quiet = Rules::from_mode(Mode::Quiet);
+        let strict = Rules::from_mode(Mode::Strict);
+        let changes = compare_rules(&judged, &quiet, &strict);
+        assert_eq!(changes.len(), 2);
+        let mut buf = Vec::new();
+        show_changes(&mut buf, changes, 2).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("silent -> ask"));
+
+        let mut buf = Vec::new();
+        show_changes(&mut buf, Changes::new(), 2).unwrap();
+        assert!(String::from_utf8(buf).unwrap().contains("none"));
+
+        // findings & show_findings (including UnseenCode -> common_programs)
+        let found = findings(&judged, &strict);
+        let mut buf = Vec::new();
+        show_findings(&mut buf, &found, &strict, 2).unwrap();
+        let out = String::from_utf8(buf).unwrap();
+        assert!(out.contains("mostly: mytool 1"));
+        assert!(out.contains("abcdef12"));
+
+        let mut buf = Vec::new();
+        show_findings(&mut buf, &Findings::new(), &quiet, 2).unwrap();
+        assert!(String::from_utf8(buf).unwrap().contains("nothing"));
+
+        // ports (present and empty)
+        let mut buf = Vec::new();
+        ports(&mut buf, &judged, 2).unwrap();
+        assert!(String::from_utf8(buf).unwrap().contains("vite, port 5173"));
+
+        let mut buf = Vec::new();
+        ports(&mut buf, &[], 2).unwrap();
+        assert!(String::from_utf8(buf).unwrap().contains("none recognized"));
+    }
+}

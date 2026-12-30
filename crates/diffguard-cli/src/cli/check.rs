@@ -134,3 +134,38 @@ fn reason(decision: &Decision) -> String {
     };
     format!("diffguard ({}): {}.{advice}", word(decision.verdict), lines.join("; "))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use diffguard::{Effect, Kind};
+
+    #[test]
+    fn reason_formats_verdict_advice_and_truncates_beyond_five() {
+        let ask = Decision {
+            verdict: Verdict::Ask,
+            reasons: vec![(Verdict::Ask, Effect::new(Kind::ForcePush, "git push --force"))],
+        };
+        let msg = reason(&ask);
+        assert!(msg.starts_with("diffguard (ask):"));
+        assert!(msg.contains("git push --force"));
+        assert!(!msg.contains("Do not look for another way"));
+
+        let many_reasons: Vec<_> = (0..7)
+            .map(|i| (Verdict::Block, Effect::new(Kind::DeleteCritical, format!("/p{i}"))))
+            .collect();
+        let block = Decision { verdict: Verdict::Block, reasons: many_reasons };
+        let msg = reason(&block);
+        assert!(msg.starts_with("diffguard (block):"));
+        assert!(msg.contains("and 2 more"));
+        assert!(msg.contains("Do not look for another way to do this; ask the user."));
+    }
+
+    #[test]
+    fn emit_error_uses_agent_specific_exit_code() {
+        assert_eq!(emit_error(None, "boom"), ExitCode::from(BLOCK));
+        assert_eq!(emit_error(Some(AgentTarget::Claude), "boom"), ExitCode::from(BLOCK));
+        assert_eq!(emit_error(Some(AgentTarget::Codex), "boom"), ExitCode::from(BLOCK));
+        assert_eq!(emit_error(Some(AgentTarget::Agy), "boom"), ExitCode::SUCCESS);
+    }
+}

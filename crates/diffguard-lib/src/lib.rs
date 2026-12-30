@@ -50,3 +50,48 @@ pub enum Action {
         what: String,
     },
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn public_api_judges_every_action_variant() {
+        let ctx = Context::new("/home/u/app", "/home/u/app", "/home/u");
+        let rules = Rules::from_mode(Mode::Balanced);
+
+        let shell = Action::Shell { command: "rm -rf /".into() };
+        let d = decide(&shell, &ctx, &rules);
+        assert_eq!(d.verdict, Verdict::Block);
+        assert!(!d.reasons.is_empty());
+
+        let write_ok = Action::WriteFile {
+            path: "/home/u/app/src/main.rs".into(),
+            content: Some("fn main() {}".into()),
+        };
+        assert_eq!(decide(&write_ok, &ctx, &rules).verdict, Verdict::Silent);
+
+        let write_crit = Action::WriteFile { path: "/etc/passwd".into(), content: None };
+        assert_eq!(decide(&write_crit, &ctx, &rules).verdict, Verdict::Block);
+
+        let read_secret = Action::ReadFile { path: "/home/u/app/.env".into() };
+        assert_eq!(decide(&read_secret, &ctx, &rules).verdict, Verdict::Ask);
+
+        let read_normal = Action::ReadFile { path: "/home/u/app/README.md".into() };
+        assert_eq!(decide(&read_normal, &ctx, &rules).verdict, Verdict::Silent);
+
+        let del = Action::DeleteFile { path: "/etc".into(), recursive: true };
+        assert_eq!(decide(&del, &ctx, &rules).verdict, Verdict::Block);
+
+        let unreadable = Action::Unreadable { what: "broken payload".into() };
+        assert_eq!(decide(&unreadable, &ctx, &rules).verdict, Verdict::Ask);
+    }
+
+    #[test]
+    fn action_equality_and_clone() {
+        let a = Action::DeleteFile { path: "/tmp/x".into(), recursive: false };
+        let b = a.clone();
+        assert_eq!(a, b);
+        assert_ne!(a, Action::DeleteFile { path: "/tmp/x".into(), recursive: true });
+    }
+}

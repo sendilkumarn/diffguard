@@ -206,6 +206,20 @@ mod tests {
         check("a <<E\nnever closed", "a <<@_1_\nnever closed\n@_1_");
         check("a <<E", "a <<@_1_");
         check("a <<E\n", "a <<@_1_\n\n@_1_".replace("\n\n", "\n").as_str());
+        // If the input already contains DIFFGUARD_END, the prefix is extended.
+        assert_eq!(
+            normalize("cat <<EOF\nDIFFGUARD_END\nEOF\n"),
+            "cat <<DIFFGUARD_END__1_\nDIFFGUARD_END\nDIFFGUARD_END__1_\n"
+        );
+        // Single-quoted escapes, backticks, arithmetic `((...))`, and mid-word `#`
+        // must not swallow or corrupt a real heredoc that follows.
+        check("echo $'a\\'<<E' && a <<E\nx\nE\n", "echo $'a\\'<<E' && a <<@_1_\nx\n@_1_\n");
+        assert_eq!(normalize("echo 'a <<E '\nE\n"), "echo 'a <<E '\nE\n");
+        assert_eq!(normalize("echo \"`echo hi` <<E \"\nE\n"), "echo \"`echo hi` <<E \"\nE\n");
+        check("((x=1))<<E\nx\nE\n", "((x=1))<<@_1_\nx\n@_1_\n");
+        check("echo `echo hi` && a <<E\nx\nE\n", "echo `echo hi` && a <<@_1_\nx\n@_1_\n");
+        check("((x = 1 << 2)) && a <<E\nx\nE\n", "((x = 1 << 2)) && a <<@_1_\nx\n@_1_\n");
+        check("echo foo#bar <<E\nx\nE\n", "echo foo#bar <<@_1_\nx\n@_1_\n");
     }
 
     #[test]

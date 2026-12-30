@@ -269,3 +269,99 @@ fn explain(command: String) -> Result<()> {
     println!("{:<10} {}", "your rules", word(verdict(&yours)));
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn agent_scope_targets_and_verdict_words() {
+        assert_eq!(AgentScope::Claude.targets(), &[AgentTarget::Claude]);
+        assert_eq!(AgentScope::Codex.targets(), &[AgentTarget::Codex]);
+        assert_eq!(AgentScope::Agy.targets(), &[AgentTarget::Agy]);
+        assert_eq!(
+            AgentScope::All.targets(),
+            &[AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy]
+        );
+        assert_eq!(word(Verdict::Silent), "silent");
+        assert_eq!(word(Verdict::Ask), "ask");
+        assert_eq!(word(Verdict::Block), "block");
+    }
+
+    #[test]
+    fn cli_parses_all_subcommands() {
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "scan", "--agent", "all", "--json"]).unwrap().command,
+            Command::Scan { agent: AgentScope::All, json: true, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "explain", "rm -rf /"]).unwrap().command,
+            Command::Explain { .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "ports", "--all", "--json"]).unwrap().command,
+            Command::Ports { all: true, json: true }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "init", "--agent", "codex", "--dry-run"])
+                .unwrap()
+                .command,
+            Command::Init { agent: AgentScope::Codex, dry_run: true, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "uninstall", "--project"]).unwrap().command,
+            Command::Uninstall { project: true, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "doctor", "--json"]).unwrap().command,
+            Command::Doctor { json: true, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "log", "-n", "5"]).unwrap().command,
+            Command::Log { number: 5 }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "check", "--agent", "agy"]).unwrap().command,
+            Command::Check { agent: Some(AgentTarget::Agy) }
+        ));
+    }
+
+    #[test]
+    fn load_rules_read_if_exists_and_read_script() {
+        let tmp = TempDir::new().unwrap();
+        let home = tmp.path().to_str().unwrap();
+        let proj = tmp.path().join("proj");
+        fs::create_dir_all(&proj).unwrap();
+
+        // Missing files yield default rules and None.
+        assert_eq!(load_rules(home, Some(proj.to_str().unwrap())).unwrap().mode(), Mode::Balanced);
+        assert!(read_if_exists(&tmp.path().join("missing")).unwrap().is_none());
+        // Reading a directory returns an error.
+        assert!(read_if_exists(&proj).is_err());
+
+        // User rules + project tightening.
+        let user_rules = rules_path(home);
+        fs::create_dir_all(user_rules.parent().unwrap()).unwrap();
+        fs::write(&user_rules, "mode = \"quiet\"\n").unwrap();
+        fs::write(proj.join(".diffguard.toml"), "mode = \"strict\"\n").unwrap();
+        let rules = load_rules(home, Some(proj.to_str().unwrap())).unwrap();
+        assert_eq!(rules.mode(), Mode::Quiet);
+        assert_eq!(
+            rules.verdict(&diffguard::Effect::new(diffguard::Kind::UnseenCode, "cargo")),
+            Verdict::Ask
+        );
+
+        // read_script reads small files, skips directories and oversized files.
+        let script = proj.join("run.sh");
+        fs::write(&script, "echo hi").unwrap();
+        assert_eq!(read_script(script.to_str().unwrap()).as_deref(), Some("echo hi"));
+        assert_eq!(read_script(proj.to_str().unwrap()), None);
+        let big = proj.join("big.sh");
+        fs::write(&big, vec![b'a'; 256 * 1024 + 1]).unwrap();
+        assert_eq!(read_script(big.to_str().unwrap()), None);
+
+        let ctx = live_context(proj.to_str().unwrap(), proj.to_str().unwrap(), home);
+        assert_eq!((ctx.read_script)(script.to_str().unwrap()).as_deref(), Some("echo hi"));
+    }
+}

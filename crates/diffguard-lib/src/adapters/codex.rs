@@ -346,4 +346,132 @@ mod tests {
             "deny"
         );
     }
+
+    #[test]
+    fn parses_array_commands_quotes_patches_and_file_tools() {
+        assert_eq!(
+            action_from_tool("shell", &json!({"command": ["rm", "-rf", "/tmp/my dir", "a'b"]})),
+            Some(Action::Shell { command: "rm -rf '/tmp/my dir' 'a'\\''b'".into() })
+        );
+        // Only exact 3-element `[shell, "-c"|"-lc", script]` unwraps; other shapes stay quoted.
+        assert_eq!(
+            action_from_tool("shell", &json!({"command": ["bash", "-lc", "echo hi", "extra"]})),
+            Some(Action::Shell { command: "bash -lc 'echo hi' extra".into() })
+        );
+        assert_eq!(
+            action_from_tool("shell", &json!({"command": ["bash", "-x", "script.sh"]})),
+            Some(Action::Shell { command: "bash -x script.sh".into() })
+        );
+        assert_eq!(
+            action_from_tool("shell", &json!({"command": ["echo", "-c", "hi"]})),
+            Some(Action::Shell { command: "echo -c hi".into() })
+        );
+        // Multi-file Add File patch keeps the first file, not the last.
+        assert_eq!(
+            action_from_tool(
+                "apply_patch",
+                &json!({"patch": "*** Begin Patch\n*** Add File: first.sh\n+a\n*** Add File: second.sh\n+b\n*** End Patch"})
+            ),
+            Some(Action::WriteFile { path: "first.sh".into(), content: Some("a".into()) })
+        );
+        assert_eq!(
+            action_from_tool("shell", &json!({"command": []})),
+            Some(Action::Unreadable { what: "shell call we can't read".into() })
+        );
+        assert_eq!(
+            action_from_tool("shell", &json!({"command": [123]})),
+            Some(Action::Unreadable { what: "shell call we can't read".into() })
+        );
+        assert_eq!(
+            action_from_tool("shell_command", &json!({})),
+            Some(Action::Unreadable { what: "shell_command call we can't read".into() })
+        );
+        assert_eq!(
+            action_from_tool("Write", &json!({"path": "/a", "content": "hi"})),
+            Some(Action::WriteFile { path: "/a".into(), content: Some("hi".into()) })
+        );
+        assert_eq!(
+            action_from_tool("Edit", &json!({"file_path": "/a"})),
+            Some(Action::WriteFile { path: "/a".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool("Read", &json!({"path": "/a/.env"})),
+            Some(Action::ReadFile { path: "/a/.env".into() })
+        );
+        // apply_patch Update File, Move to, empty Add File, and raw string input.
+        assert_eq!(
+            action_from_tool(
+                "apply_patch",
+                &json!("*** Begin Patch\n*** Update File: /etc/hosts\n@@\n*** End Patch")
+            ),
+            Some(Action::WriteFile { path: "/etc/hosts".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool(
+                "apply_patch",
+                &json!({"patch": "*** Begin Patch\n*** Add File: empty.txt\n*** End Patch"})
+            ),
+            Some(Action::WriteFile { path: "empty.txt".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool(
+                "apply_patch",
+                &json!({"raw_input": "*** Begin Patch\n*** Move to: /tmp/new\n*** End Patch"})
+            ),
+            Some(Action::WriteFile { path: "/tmp/new".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool("apply_patch", &json!({"patch": "*** Begin Patch\n*** End Patch"})),
+            Some(Action::Unreadable { what: "apply_patch call we can't read".into() })
+        );
+    }
+
+    #[test]
+    fn reads_codex_rollout_history_and_deduplicates() {
+        let dir = std::env::temp_dir().join(format!("diffguard-codex-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sub = dir.join("2026/05");
+        fs::create_dir_all(&sub).unwrap();
+        let file = sub.join("rollout.jsonl");
+        let content = concat!(
+            "\n",
+            "corrupt\n",
+            r#"{"type":"session_meta","timestamp":"2026-05-01T00:00:00Z","payload":{"id":"codex-s1","cwd":"/proj"}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-05-01T00:01:00Z","payload":{"type":"function_call","call_id":"c1","name":"shell_command","arguments":"{\"command\":\"echo hi\"}"}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-05-01T00:01:01Z","payload":{"type":"function_call","call_id":"c1","name":"shell_command","arguments":"{\"command\":\"echo hi\"}"}}"#,
+            "\n",
+            r#"{"type":"response_item","timestamp":"2026-05-01T00:02:00Z","payload":{"type":"custom_tool_call","id":"c2","name":"apply_patch","input":"*** Begin Patch\n*** Delete File: /tmp/x\n*** End Patch"}}"#,
+            "\n",
+            r#"{"type":"response_item","payload":{"type":"other"}}"#,
+            "\n",
+            r#"{"type":"tool_call","timestamp":"2026-05-01T00:03:00Z","tool_use_id":"c3","tool_name":"Read","tool_input":{"path":"/proj/.env"}}"#,
+            "\n",
+            r#"{"type":"tool_call","id":"c4","tool_name":"unknown_tool","tool_input":{}}"#,
+            "\n",
+            r#"{"type":"other_event"}"#,
+            "\n"
+        );
+        fs::write(&file, content).unwrap();
+
+        let (history, segments) = read_history_segments(&dir).unwrap();
+        assert_eq!(history.files, 1);
+        assert_eq!(history.unreadable_lines, 1);
+        assert_eq!(history.actions.len(), 3);
+        assert_eq!(history.actions[0].session, "codex-s1");
+        assert_eq!(history.actions[0].project, "/proj");
+        assert_eq!(history.actions[0].date, "2026-05-01");
+        assert_eq!(history.actions[0].action, Action::Shell { command: "echo hi".into() });
+        assert_eq!(
+            history.actions[1].action,
+            Action::DeleteFile { path: "/tmp/x".into(), recursive: false }
+        );
+        assert_eq!(history.actions[2].action, Action::ReadFile { path: "/proj/.env".into() });
+        assert!(!segments.is_empty());
+
+        let plain = read_history(&dir).unwrap();
+        assert_eq!(plain.actions.len(), 3);
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

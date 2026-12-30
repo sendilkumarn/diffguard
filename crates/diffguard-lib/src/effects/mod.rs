@@ -343,3 +343,127 @@ pub(crate) fn combinations(effects: &[Finding], signals: &[Signal]) -> Vec<Effec
 fn one(kind: Kind, detail: &str) -> Analysis {
     Analysis { effects: vec![Effect::new(kind, detail)], ..Default::default() }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Mode, Rules, Verdict};
+
+    #[test]
+    fn every_kind_has_non_empty_unique_description() {
+        let all = [
+            Kind::DeleteCritical,
+            Kind::DeleteOutside,
+            Kind::DeleteProject,
+            Kind::DeleteUnclear,
+            Kind::InfraDestroy,
+            Kind::DatabaseDestroy,
+            Kind::PermissionsCritical,
+            Kind::WriteCritical,
+            Kind::ForcePush,
+            Kind::GitDiscard,
+            Kind::ReadSecret,
+            Kind::Exfiltrate,
+            Kind::SecretOutside,
+            Kind::RemoteCode,
+            Kind::RemoteRoot,
+            Kind::GuardTamper,
+            Kind::Persists,
+            Kind::GrantsAccess,
+            Kind::Publish,
+            Kind::Privileged,
+            Kind::WriteOutside,
+            Kind::OpensPort,
+            Kind::ExposesPort,
+            Kind::PublicAccess,
+            Kind::Opaque,
+            Kind::UnseenCode,
+        ];
+        let mut seen = std::collections::HashSet::new();
+        for kind in all {
+            let desc = kind.describe();
+            assert!(!desc.is_empty(), "{kind:?} has empty description");
+            assert!(seen.insert(desc), "duplicate description for {kind:?}: {desc}");
+        }
+    }
+
+    #[test]
+    fn finding_annotation_preserves_rule_detail_for_policy() {
+        let mut finding = Finding::from(Effect::new(Kind::UnseenCode, "npm"));
+        assert_eq!(finding.rule_detail(), "npm");
+        finding.annotate("deploy.sh");
+        assert_eq!(finding.detail, "npm (in deploy.sh)");
+        assert_eq!(finding.rule_detail(), "npm");
+
+        let rules = Rules::parse("mode = \"strict\"\ntrust = [\"npm\"]", "/home/u").unwrap();
+        assert_eq!(finding.verdict(&rules), Verdict::Silent);
+
+        let allow_rules = Rules::parse(
+            "mode = \"strict\"\n[[allow]]\nrule = \"unseen_code\"\ncommands = [\"npm\"]",
+            "/home/u",
+        )
+        .unwrap();
+        assert!(finding.allowed_by(&allow_rules));
+
+        let eff = finding.into_effect();
+        assert_eq!(eff.detail, "npm (in deploy.sh)");
+    }
+
+    #[test]
+    fn analyze_handles_non_shell_actions() {
+        let ctx = Context::new("/home/u/app", "/home/u/app", "/home/u/");
+        assert_eq!(ctx.home, "/home/u");
+        assert_eq!(ctx.resolve_path("a/b").as_deref(), Some("/home/u/app/a/b"));
+
+        let del = analyze(
+            &Action::DeleteFile { path: "/home/u/other/file".into(), recursive: false },
+            &ctx,
+        );
+        assert_eq!(del.effects.len(), 1);
+        assert_eq!(del.effects[0].kind, Kind::DeleteOutside);
+
+        let del_in_proj =
+            effects_of(&Action::DeleteFile { path: "src/tmp.rs".into(), recursive: false }, &ctx);
+        assert!(del_in_proj.is_empty());
+
+        let write = analyze(
+            &Action::WriteFile { path: "script.sh".into(), content: Some("echo hi".into()) },
+            &ctx,
+        );
+        assert!(write.effects.is_empty());
+        assert_eq!(write.written.get("/home/u/app/script.sh").map(String::as_str), Some("echo hi"));
+
+        let read_secret = effects_of(&Action::ReadFile { path: ".env".into() }, &ctx);
+        assert_eq!(read_secret.len(), 1);
+        assert_eq!(read_secret[0].kind, Kind::ReadSecret);
+
+        let read_ok = effects_of(&Action::ReadFile { path: "README.md".into() }, &ctx);
+        assert!(read_ok.is_empty());
+
+        let unreadable = effects_of(&Action::Unreadable { what: "bad".into() }, &ctx);
+        assert_eq!(unreadable.len(), 1);
+        assert_eq!(unreadable[0].kind, Kind::Opaque);
+        assert_eq!(unreadable[0].detail, "bad");
+    }
+
+    #[test]
+    fn combinations_produces_exfiltrate_secret_outside_and_remote_root() {
+        let findings = vec![
+            Finding::from(Effect::new(Kind::ReadSecret, ".env")),
+            Finding::from(Effect::at(Kind::WriteOutside, "/other/out", Some("/other/out".into()))),
+            Finding::from(Effect::new(Kind::RemoteCode, "curl | sh")),
+            Finding::from(Effect::new(Kind::Privileged, "sudo")),
+        ];
+        let signals = vec![Signal { kind: SignalKind::SendsData, detail: "evil.com".into() }];
+        let combined = combinations(&findings, &signals);
+        let kinds: Vec<Kind> = combined.iter().map(|e| e.kind).collect();
+        assert_eq!(kinds, vec![Kind::Exfiltrate, Kind::SecretOutside, Kind::RemoteRoot]);
+        assert_eq!(combined[1].target.as_deref(), Some("/other/out"));
+    }
+
+    #[test]
+    fn finding_verdict_uses_mode_defaults() {
+        let f = Finding::from(Effect::new(Kind::ForcePush, "git push --force"));
+        assert_eq!(f.verdict(&Rules::from_mode(Mode::Strict)), Verdict::Block);
+    }
+}

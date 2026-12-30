@@ -170,6 +170,8 @@ mod tests {
 
     #[test]
     fn an_unknown_tool_is_judged_by_its_name_or_not_at_all() {
+        // Non-MCP tool names return None immediately.
+        assert_eq!(act("Bash", json!({"command": "ls"})), None);
         // Nothing in the name says it destroys anything.
         assert_eq!(act("mcp__memory__search", json!({"query": "x"})), None);
         assert_eq!(act("mcp__github__list_issues", json!({})), None);

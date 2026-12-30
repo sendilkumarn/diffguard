@@ -161,7 +161,7 @@ fn read_session(
 
 #[cfg(test)]
 mod tests {
-    use super::{MATCHER, TOOLS};
+    use super::*;
 
     /// `MATCHER` repeats `TOOLS` because a `const` cannot be built from
     /// another one here. Keep them from drifting apart.
@@ -169,5 +169,98 @@ mod tests {
     fn matcher_covers_every_tool() {
         assert!(MATCHER.starts_with(TOOLS), "MATCHER must extend TOOLS, not replace it");
         assert!(MATCHER.ends_with("|mcp__.*"), "MATCHER must still reach MCP tools");
+    }
+
+    #[test]
+    fn parses_every_claude_tool_and_hook_reply() {
+        assert_eq!(
+            action_from_tool("Bash", &json!({"command": "echo hi"})),
+            Some(Action::Shell { command: "echo hi".into() })
+        );
+        assert_eq!(
+            action_from_tool("Monitor", &json!({"command": "tail -f log"})),
+            Some(Action::Shell { command: "tail -f log".into() })
+        );
+        assert_eq!(action_from_tool("Monitor", &json!({"socket": "/tmp/s"})), None);
+        assert_eq!(
+            action_from_tool("PowerShell", &json!({"command": "ls"})),
+            Some(Action::Unreadable { what: "PowerShell call we can't read".into() })
+        );
+        assert_eq!(
+            action_from_tool("Write", &json!({"file_path": "/a", "content": "x"})),
+            Some(Action::WriteFile { path: "/a".into(), content: Some("x".into()) })
+        );
+        assert_eq!(
+            action_from_tool("Edit", &json!({"file_path": "/a"})),
+            Some(Action::WriteFile { path: "/a".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool("MultiEdit", &json!({"file_path": "/a"})),
+            Some(Action::WriteFile { path: "/a".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool("NotebookEdit", &json!({"notebook_path": "/a.ipynb"})),
+            Some(Action::WriteFile { path: "/a.ipynb".into(), content: None })
+        );
+        assert_eq!(
+            action_from_tool("Read", &json!({"file_path": "/a/.env"})),
+            Some(Action::ReadFile { path: "/a/.env".into() })
+        );
+        assert_eq!(
+            action_from_tool("mcp__shell__run_command", &json!({"command": "id"})),
+            Some(Action::Shell { command: "id".into() })
+        );
+        assert_eq!(action_from_tool("Glob", &json!({"pattern": "*"})), None);
+        assert_eq!(
+            action_from_tool("Read", &json!({})),
+            Some(Action::Unreadable { what: "Read call we can't read".into() })
+        );
+
+        assert_eq!(hook_reply(Verdict::Silent, "ok"), None);
+        assert_eq!(
+            hook_reply(Verdict::Ask, "why").unwrap()["hookSpecificOutput"]["permissionDecision"],
+            "ask"
+        );
+        assert_eq!(
+            hook_reply(Verdict::Block, "no").unwrap()["hookSpecificOutput"]["permissionDecision"],
+            "deny"
+        );
+    }
+
+    #[test]
+    fn reads_history_with_dedup_malformed_lines_and_unknown_tools() {
+        let dir =
+            std::env::temp_dir().join(format!("diffguard-claude-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let sub = dir.join("proj");
+        fs::create_dir_all(&sub).unwrap();
+        let session_file = sub.join("s1.jsonl");
+        let content = concat!(
+            "\n",
+            "bad json\n",
+            r#"{"cwd":"/app","timestamp":"2026-04-01T12:00:00Z","sessionId":"sess-1","message":{"content":[{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"ls"}},{"type":"tool_use","id":"t2","name":"Glob","input":{}}]}}"#,
+            "\n",
+            r#"{"cwd":"/app/subdir","timestamp":"2026-04-01T12:01:00Z","sessionId":"sess-1","message":{"content":[{"type":"tool_use","id":"t3","name":"Bash","input":{"command":"pwd"}}]}}"#,
+            "\n",
+            r#"{"cwd":"/app","message":"not an object"}"#,
+            "\n"
+        );
+        fs::write(&session_file, content).unwrap();
+
+        let (history, segments) = read_history_segments(&dir).unwrap();
+        assert_eq!(history.files, 1);
+        assert_eq!(history.unreadable_lines, 1);
+        assert_eq!(history.actions.len(), 2);
+        assert_eq!(history.actions[0].session, "sess-1");
+        assert_eq!(history.actions[0].project, "/app");
+        assert_eq!(history.actions[0].date, "2026-04-01");
+        // Project stays the initial cwd even when a later entry changes cwd.
+        assert_eq!(history.actions[1].cwd, "/app/subdir");
+        assert_eq!(history.actions[1].project, "/app");
+        assert!(!segments.is_empty());
+
+        let plain = read_history(&dir).unwrap();
+        assert_eq!(plain.actions.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
