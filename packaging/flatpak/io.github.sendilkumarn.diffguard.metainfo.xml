@@ -1,0 +1,28 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="console-application">
+  <id>io.github.sendilkumarn.diffguard</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>Apache-2.0</project_license>
+  <name>diffguard</name>
+  <summary>Catches common dangerous actions by coding agents before they run</summary>
+  <description>
+    <p>
+      diffguard analyzes what a shell command or tool call would do before a coding
+      agent (Claude Code, OpenAI Codex CLI, or Antigravity) executes it. It runs
+      entirely on your machine, sends nothing anywhere, and uses no AI model.
+    </p>
+  </description>
+  <url type="homepage">https://github.com/sendilkumarn/diffguard</url>
+  <url type="bugtracker">https://github.com/sendilkumarn/diffguard/issues</url>
+  <url type="vcs-browser">https://github.com/sendilkumarn/diffguard</url>
+  <developer id="io.github.sendilkumarn">
+    <name>Sendil Kumar N</name>
+  </developer>
+  <provides>
+    <binary>diffguard</binary>
+  </provides>
+  <content_rating type="oars-1.1" />
+  <releases>
+    <release version="0.5.0" date="2026-12-30" />
+  </releases>
+</component>

@@ -13,9 +13,6 @@
 //! assert_eq!(decision.verdict, Verdict::Block);
 //! ```
 
-#[cfg(not(unix))]
-compile_error!("diffguard needs Linux or macOS");
-
 pub mod adapters;
 pub mod decide;
 pub mod effects;

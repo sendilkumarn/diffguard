@@ -7,7 +7,7 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 readme = "../../README.md"
-keywords = ["claude", "agents", "security", "guardrails", "hooks"]
+keywords = ["claude", "codex", "antigravity", "agents", "security"]
 categories = ["command-line-utilities", "development-tools"]
 
 [[bin]]
@@ -21,6 +21,16 @@ path = "src/main.rs"
 pkg-url = "{ repo }/releases/download/v{ version }/diffguard-{ target }.tar.gz"
 pkg-fmt = "tgz"
 bin-dir = "diffguard-{ target }/{ bin }"
+
+[package.metadata.binstall.overrides.x86_64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/diffguard-{ target }.zip"
+pkg-fmt = "zip"
+bin-dir = "diffguard-{ target }/{ bin }{ binary-ext }"
+
+[package.metadata.binstall.overrides.aarch64-pc-windows-msvc]
+pkg-url = "{ repo }/releases/download/v{ version }/diffguard-{ target }.zip"
+pkg-fmt = "zip"
+bin-dir = "diffguard-{ target }/{ bin }{ binary-ext }"
 
 [dependencies]
 diffguard = { workspace = true, features = ["clap"] }

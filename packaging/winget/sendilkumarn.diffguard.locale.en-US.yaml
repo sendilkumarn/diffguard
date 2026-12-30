@@ -1,0 +1,21 @@
+# yaml-language-server: $schema=https://aka.ms/winget-manifest.defaultLocale.1.6.0.schema.json
+PackageIdentifier: sendilkumarn.diffguard
+PackageVersion: 0.5.0
+PackageLocale: en-US
+Publisher: Sendil Kumar N
+PublisherUrl: https://github.com/sendilkumarn
+PublisherSupportUrl: https://github.com/sendilkumarn/diffguard/issues
+PackageName: diffguard
+PackageUrl: https://github.com/sendilkumarn/diffguard
+License: Apache-2.0
+LicenseUrl: https://github.com/sendilkumarn/diffguard/blob/main/LICENSE
+ShortDescription: Catches common dangerous actions by coding agents before they run
+Tags:
+  - cli
+  - security
+  - coding-agents
+  - claude-code
+  - codex
+  - antigravity
+ManifestType: defaultLocale
+ManifestVersion: 1.6.0

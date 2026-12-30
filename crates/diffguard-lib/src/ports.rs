@@ -77,7 +77,12 @@ fn attribute(pid: u32, marked: bool, processes: &HashMap<u32, Info>) -> Option<A
 }
 
 fn is_agent_program(name: &str, path: &str) -> bool {
-    name == "claude" || path.contains("/claude/versions/") || path.ends_with("/claude")
+    matches!(name, "claude" | "codex" | "agy" | "antigravity")
+        || path.contains("/claude/versions/")
+        || path.ends_with("/claude")
+        || path.ends_with("/codex")
+        || path.ends_with("/agy")
+        || path.ends_with("/antigravity")
 }
 
 #[cfg(target_os = "linux")]
@@ -129,10 +134,15 @@ mod system {
         Some(Info { parent, is_agent: is_agent_program(name, &exe.to_string_lossy()) })
     }
 
-    /// Whether Claude Code's marker is in the environment it started with.
+    /// Whether a coding agent's marker is in the environment it started with.
     fn marked(pid: u32) -> bool {
-        fs::read(format!("/proc/{pid}/environ"))
-            .is_ok_and(|env| env.split(|b| *b == 0).any(|var| var == b"CLAUDECODE=1"))
+        fs::read(format!("/proc/{pid}/environ")).is_ok_and(|env| {
+            env.split(|b| *b == 0).any(|var| {
+                var == b"CLAUDECODE=1"
+                    || var.starts_with(b"CODEX_SESSION_ID=")
+                    || var.starts_with(b"ANTIGRAVITY_CLI=")
+            })
+        })
     }
 
     /// Socket inode to the processes holding it.

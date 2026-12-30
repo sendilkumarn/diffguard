@@ -1,0 +1,40 @@
+name: diffguard
+base: core24
+adopt-info: diffguard
+summary: Catches common dangerous actions by coding agents before they run
+description: |
+  diffguard works out what a command would do before a coding agent (Claude Code,
+  Codex, or Antigravity) runs it, so destructive deletes, force-pushes, secret
+  reads, and exposed ports are caught consistently. It runs entirely locally,
+  sends nothing anywhere, and uses no AI model.
+
+# Classic confinement is required because diffguard is invoked as a coding-agent
+# PreToolUse hook across arbitrary user project directories and reads agent
+# config files (~/.claude, ~/.codex, ~/.gemini/config) and /proc listening ports.
+confinement: classic
+grade: stable
+license: Apache-2.0
+source-code: https://github.com/sendilkumarn/diffguard
+issues: https://github.com/sendilkumarn/diffguard/issues
+
+platforms:
+  amd64:
+  arm64:
+
+apps:
+  diffguard:
+    command: bin/diffguard
+
+parts:
+  diffguard:
+    plugin: rust
+    source: .
+    rust-path:
+      - crates/diffguard-cli
+    build-packages:
+      - gcc
+      - pkg-config
+    override-pull: |
+      craftctl default
+      version=$(awk -F'"' '/^version = / { print $2; exit }' Cargo.toml)
+      craftctl set version="$version"

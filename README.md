@@ -15,13 +15,31 @@ steering one, that is trying to get around it. See [what it can't do](#what-it-c
 ## Install
 
 ```bash
-brew install sendilkumarn/diffguard/diffguard      # Linux
+brew install sendilkumarn/diffguard/diffguard      # macOS & Linux
 cargo binstall diffguard-cli                       # a release build, no toolchain needed
 cargo install diffguard-cli                        # builds from source
 curl -fsSL https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.sh | sh
 ```
 
-Or take a tarball from [the releases page](https://github.com/sendilkumarn/diffguard/releases).
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.ps1 | iex
+```
+
+Linux packages and other ecosystems:
+
+- **Debian/Ubuntu (`.deb`) & Fedora/RHEL (`.rpm`)**: attached to [the releases page](https://github.com/sendilkumarn/diffguard/releases) for `amd64` and `arm64`.
+- **Flatpak**: `packaging/flatpak/io.github.sendilkumarn.diffguard.yml`
+- **Snap**: `snap/snapcraft.yaml`
+- **Arch Linux (AUR)**: `packaging/aur/PKGBUILD`
+- **Nix**: `nix run github:sendilkumarn/diffguard` / `nix profile install github:sendilkumarn/diffguard`
+- **Scoop & Winget (Windows)**: `packaging/scoop/diffguard.json` and `packaging/winget/`
+- **Docker**: `ghcr.io/sendilkumarn/diffguard`
+
+See [packaging/README.md](packaging/README.md) for build and submission details.
+
+Or take a tarball or zip from [the releases page](https://github.com/sendilkumarn/diffguard/releases).
 Either way the command is `diffguard`.
 
 Yes, the last line is the shape this tool asks about. It checks every download against the
@@ -49,10 +67,14 @@ cosign verify-blob SHA256SUMS \
 ## Try it without turning it on
 
 ```bash
-diffguard scan
+diffguard scan                     # Claude Code sessions (default)
+diffguard scan --agent codex       # OpenAI Codex CLI sessions
+diffguard scan --agent agy         # Antigravity (agy) transcripts
+diffguard scan --agent all         # all detected agent histories
 ```
 
-`scan` reads your past Claude Code sessions and shows what it would have flagged. It only reads.
+`scan` reads your past Claude Code, Codex, or Antigravity (`agy`) sessions and shows what it would
+have flagged. It only reads.
 
 To preview a replacement for your user rules, run `diffguard scan --compare proposed.toml`.
 It shows actions whose final decision would change, grouped by the old decision, new decision,
@@ -96,21 +118,24 @@ Add `--project` to both commands for a project installation.
 ## Turn it on
 
 ```bash
-diffguard init      # connects to Claude Code, keeping a backup of your settings
-diffguard doctor    # checks that it really blocks
+diffguard init                     # connects to Claude Code, keeping a backup of your settings
+diffguard init --agent codex       # connects to OpenAI Codex CLI (~/.codex/hooks.json)
+diffguard init --agent agy         # connects to Antigravity (~/.gemini/config/hooks.json)
+diffguard init --agent all         # connects to all three
+diffguard doctor                   # checks that it really blocks
 ```
 
-Use `init --dry-run` to see the change first, or `init --project` for one project only.
-New sessions pick it up.
+Use `init --dry-run` to see the change first, or `init --project` for one project only (`.claude/settings.local.json`, `.codex/hooks.json`, or `.agents/hooks.json`).
+New sessions pick it up. For Codex, approve the hook interactively via `/hooks` in a session.
 
-**Run `diffguard uninstall` before deleting the program.** If Claude Code can't start diffguard,
+**Run `diffguard uninstall` before deleting the program** (add `--agent codex`, `--agent agy`, or `--agent all` as needed). If Claude Code can't start diffguard,
 it blocks every action it would have checked. That is on purpose: a guard that silently stops
 working is worse than none.
 
-Requires Linux, and Claude Code 2.1.295 or later. Older versions let actions through when a hook
-fails; `doctor` tells you.
+For Claude Code, version 2.1.295 or later is required so failed hooks block instead of letting
+actions through; `doctor` tells you.
 
-Releases provide Linux binaries for x86_64 and ARM64.
+Releases provide binaries for Linux (`x86_64`, `aarch64`, plus `.deb` and `.rpm`), macOS (`aarch64`, `x86_64`), and Windows (`x86_64`, `aarch64`).
 
 ## Commands
 

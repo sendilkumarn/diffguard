@@ -1,0 +1,34 @@
+id: io.github.sendilkumarn.diffguard
+runtime: org.freedesktop.Platform
+runtime-version: '24.08'
+sdk: org.freedesktop.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+command: diffguard
+
+finish-args:
+  # CLI guard needs access to user project directories and agent configs
+  # (~/.claude, ~/.codex, ~/.gemini/config, ~/.config/diffguard).
+  - --filesystem=home
+  - --filesystem=host-os:ro
+
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin
+  env:
+    CARGO_HOME: /run/build/diffguard/cargo
+
+modules:
+  - name: diffguard
+    buildsystem: simple
+    build-commands:
+      - cargo --offline build --release --locked -p diffguard-cli
+      - install -Dm755 target/release/diffguard /app/bin/diffguard
+      - install -Dm644 README.md /app/share/doc/diffguard/README.md
+      - install -Dm644 LICENSE /app/share/licenses/diffguard/LICENSE
+      - install -Dm644 packaging/flatpak/io.github.sendilkumarn.diffguard.metainfo.xml /app/share/metainfo/io.github.sendilkumarn.diffguard.metainfo.xml
+    sources:
+      - type: dir
+        path: ../..
+      # For Flathub submissions, generate cargo-sources.json with
+      # flatpak-cargo-generator.py and replace the `dir` source above with a
+      # tagged archive + cargo-sources.json.

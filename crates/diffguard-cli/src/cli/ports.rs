@@ -26,7 +26,7 @@ pub fn run(all: bool, json: bool) -> Result<()> {
             .as_ref()
             .map_or("unknown".into(), |p| format!("{} (pid {})", p.name, p.pid));
         let by = match agent(port) {
-            Some(Agent::Itself) => "Claude Code itself",
+            Some(Agent::Itself) => "the agent itself",
             Some(Agent::Child) => "an agent",
             Some(Agent::LeftRunning) => "an agent, no longer attached to it",
             None if port.process.is_none() => "another user",

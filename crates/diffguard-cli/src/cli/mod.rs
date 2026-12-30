@@ -12,11 +12,46 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::{env, fs, io};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use diffguard::effects::analyze_findings;
 use diffguard::{Action, Context, Mode, Rules, Verdict, worktrees};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
+
+/// Coding agent integration target.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AgentTarget {
+    /// Claude Code
+    Claude,
+    /// OpenAI Codex CLI
+    Codex,
+    /// Antigravity (`agy`)
+    Agy,
+}
+
+/// Coding agent scope for commands that can target one or all agents.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum AgentScope {
+    /// Claude Code
+    Claude,
+    /// OpenAI Codex CLI
+    Codex,
+    /// Antigravity (`agy`)
+    Agy,
+    /// All supported agents (Claude Code, Codex, and agy)
+    All,
+}
+
+impl AgentScope {
+    pub fn targets(self) -> &'static [AgentTarget] {
+        match self {
+            Self::Claude => &[AgentTarget::Claude],
+            Self::Codex => &[AgentTarget::Codex],
+            Self::Agy => &[AgentTarget::Agy],
+            Self::All => &[AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy],
+        }
+    }
+}
 
 #[derive(Parser)]
 #[command(name = "diffguard", version, about = "Catches common dangerous actions by coding agents")]
@@ -27,8 +62,11 @@ struct Cli {
 
 #[derive(Subcommand)]
 enum Command {
-    /// Look for risky actions in past Claude Code sessions. Changes nothing, sends nothing.
+    /// Look for risky actions in past agent sessions. Changes nothing, sends nothing.
     Scan {
+        /// Which agent's sessions to scan
+        #[arg(long, value_enum, default_value_t = AgentScope::Claude)]
+        agent: AgentScope,
         /// Overrides the mode in your rules file
         #[arg(long)]
         mode: Option<Mode>,
@@ -41,7 +79,7 @@ enum Command {
         /// Emit a single JSON report
         #[arg(long)]
         json: bool,
-        /// Where the sessions are [default: ~/.claude/projects]
+        /// Where the sessions are [default depends on --agent]
         #[arg(long)]
         path: Option<PathBuf>,
         /// Examples to show for each kind of risk
@@ -58,9 +96,12 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Connect to Claude Code, so risky actions are stopped before they run
+    /// Connect to a coding agent, so risky actions are stopped before they run
     Init {
-        /// Only for this project (writes .claude/settings.local.json)
+        /// Which agent to connect (claude, codex, agy, or all)
+        #[arg(long, value_enum, default_value_t = AgentScope::Claude)]
+        agent: AgentScope,
+        /// Only for this project
         #[arg(long)]
         project: bool,
         /// Mode to write if you have no rules file yet
@@ -70,14 +111,20 @@ enum Command {
         #[arg(long)]
         dry_run: bool,
     },
-    /// Disconnect from Claude Code. Do this before deleting the program.
+    /// Disconnect from a coding agent. Do this before deleting the program.
     Uninstall {
+        /// Which agent to disconnect (claude, codex, agy, or all)
+        #[arg(long, value_enum, default_value_t = AgentScope::Claude)]
+        agent: AgentScope,
         /// Only for this project
         #[arg(long)]
         project: bool,
     },
-    /// Check that the connection to Claude Code works
+    /// Check that the connection to your coding agents works
     Doctor {
+        /// Check a specific agent (claude, codex, agy, or all)
+        #[arg(long, value_enum)]
+        agent: Option<AgentScope>,
         /// Emit a single JSON report
         #[arg(long)]
         json: bool,
@@ -87,23 +134,29 @@ enum Command {
         #[arg(short, long, default_value_t = 20)]
         number: usize,
     },
-    /// Judge one action, read as JSON from standard input. Claude Code runs this.
+    /// Judge one action, read as JSON from standard input. Agent hooks run this.
     #[command(hide = true)]
-    Check,
+    Check {
+        /// Which agent invoked this hook (auto-detected if omitted)
+        #[arg(long, value_enum)]
+        agent: Option<AgentTarget>,
+    },
 }
 
 pub fn run() -> ExitCode {
     let result = match Cli::parse().command {
         // Has its own error handling, because for it an error must block.
-        Command::Check => return check::run(),
-        Command::Scan { mode, path, examples, compare, privacy, json } => {
-            scan::run(mode, path, examples, compare, privacy, json)
+        Command::Check { agent } => return check::run(agent),
+        Command::Scan { agent, mode, path, examples, compare, privacy, json } => {
+            scan::run(agent, mode, path, examples, compare, privacy, json)
         }
         Command::Explain { command } => explain(command),
         Command::Ports { all, json } => ports::run(all, json),
-        Command::Init { project, mode, dry_run } => setup::init(project, mode, dry_run),
-        Command::Uninstall { project } => setup::uninstall(project),
-        Command::Doctor { json } => match setup::doctor(json) {
+        Command::Init { agent, project, mode, dry_run } => {
+            setup::init(agent, project, mode, dry_run)
+        }
+        Command::Uninstall { agent, project } => setup::uninstall(agent, project),
+        Command::Doctor { agent, json } => match setup::doctor(agent, json) {
             Ok(true) => Ok(()),
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
@@ -127,8 +180,12 @@ pub fn run() -> ExitCode {
 }
 
 fn home() -> Result<String> {
+    #[cfg(windows)]
+    let home =
+        env::var("HOME").or_else(|_| env::var("USERPROFILE")).map_err(|_| "HOME is not set")?;
+    #[cfg(not(windows))]
     let home = env::var("HOME").map_err(|_| "HOME is not set")?;
-    if !home.starts_with('/') {
+    if !Path::new(&home).is_absolute() {
         return Err("HOME is not an absolute path".into());
     }
     Ok(home)
