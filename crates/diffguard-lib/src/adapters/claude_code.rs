@@ -10,24 +10,7 @@ use serde_json::{Value, json};
 
 use crate::{Action, Verdict};
 
-/// One action an agent asked for. It may have been denied or failed.
-#[derive(Debug, Clone)]
-pub struct Recorded {
-    pub action: Action,
-    pub cwd: String,
-    /// Where the session started, taken as the project.
-    pub project: String,
-    pub date: String,
-    pub session: String,
-}
-
-#[derive(Debug, Default)]
-pub struct History {
-    pub actions: Vec<Recorded>,
-    pub files: usize,
-    pub unreadable_lines: usize,
-    pub unreadable_files: usize,
-}
+pub use super::{History, Recorded};
 
 /// Tools we judge. Kept in one place so the hook and `scan` agree.
 pub const TOOLS: &str = "Bash|PowerShell|Monitor|Write|Edit|MultiEdit|NotebookEdit|Read";

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use diffguard::adapters::claude_code::{self, Recorded};
+use diffguard::adapters::{History, Recorded, agy, claude_code, codex};
 use diffguard::effects::{AnalysisReport, Finding, analyze_findings};
 use diffguard::{Action, Context, Kind, Mode, Rules, Verdict};
 
-use super::{Result, home, load_rules, word};
+use super::{AgentScope, AgentTarget, Result, home, load_rules, word};
 use serde_json::{Value, json};
 
 /// What earlier actions in a session tell us about later ones.
@@ -17,6 +17,7 @@ struct Session {
 }
 
 pub fn run(
+    agent: AgentScope,
     mode: Option<Mode>,
     path: Option<PathBuf>,
     examples: usize,
@@ -25,9 +26,7 @@ pub fn run(
     json: bool,
 ) -> Result<()> {
     let home = home()?;
-    let path = path.unwrap_or_else(|| PathBuf::from(&home).join(".claude/projects"));
-    let (history, segments) = claude_code::read_history_segments(&path)
-        .map_err(|e| format!("{}: {e}", path.display()))?;
+    let (history, segments) = load_history(agent, path, &home)?;
 
     let mut out = io::stdout().lock();
     let total = history.actions.len();
@@ -144,6 +143,88 @@ pub fn run(
     ports(&mut out, &judged, examples)?;
     writeln!(out, "\nThese are actions the agent asked for. Some may have been denied or failed.")?;
     Ok(())
+}
+
+fn load_history(
+    agent: AgentScope,
+    path: Option<PathBuf>,
+    home: &str,
+) -> Result<(History, Vec<usize>)> {
+    if let Some(path) = path {
+        return match agent {
+            AgentScope::Claude => claude_code::read_history_segments(&path),
+            AgentScope::Codex => codex::read_history_segments(&path),
+            AgentScope::Agy => agy::read_history_segments(&path),
+            AgentScope::All => {
+                return Err("--path cannot be combined with --agent all".into());
+            }
+        }
+        .map_err(|e| format!("{}: {e}", path.display()).into());
+    }
+    match agent {
+        AgentScope::Claude => {
+            let p = default_history_path(AgentTarget::Claude, home);
+            claude_code::read_history_segments(&p)
+                .map_err(|e| format!("{}: {e}", p.display()).into())
+        }
+        AgentScope::Codex => {
+            let p = default_history_path(AgentTarget::Codex, home);
+            codex::read_history_segments(&p).map_err(|e| format!("{}: {e}", p.display()).into())
+        }
+        AgentScope::Agy => {
+            let p = default_history_path(AgentTarget::Agy, home);
+            agy::read_history_segments(&p).map_err(|e| format!("{}: {e}", p.display()).into())
+        }
+        AgentScope::All => {
+            let mut merged = History::default();
+            let mut segments = Vec::new();
+            let mut found_any = false;
+            for &target in AgentScope::All.targets() {
+                let p = default_history_path(target, home);
+                if !p.exists() {
+                    continue;
+                }
+                found_any = true;
+                let (h, segs) = match target {
+                    AgentTarget::Claude => claude_code::read_history_segments(&p),
+                    AgentTarget::Codex => codex::read_history_segments(&p),
+                    AgentTarget::Agy => agy::read_history_segments(&p),
+                }
+                .map_err(|e| format!("{}: {e}", p.display()))?;
+                let offset = merged.actions.len();
+                merged.actions.extend(h.actions);
+                merged.files += h.files;
+                merged.unreadable_lines += h.unreadable_lines;
+                merged.unreadable_files += h.unreadable_files;
+                segments.extend(segs.into_iter().map(|s| s + offset));
+            }
+            if !found_any {
+                return Err("no session history found for Claude Code, Codex, or agy".into());
+            }
+            Ok((merged, segments))
+        }
+    }
+}
+
+fn default_history_path(agent: AgentTarget, home: &str) -> PathBuf {
+    let home = Path::new(home);
+    match agent {
+        AgentTarget::Claude => home.join(".claude/projects"),
+        AgentTarget::Codex => std::env::var_os("CODEX_HOME")
+            .map_or_else(|| home.join(".codex"), PathBuf::from)
+            .join("sessions"),
+        AgentTarget::Agy => {
+            let cli = home.join(".gemini/antigravity-cli/brain");
+            if cli.exists() {
+                return cli;
+            }
+            let app = home.join(".gemini/antigravity/brain");
+            if app.exists() {
+                return app;
+            }
+            cli
+        }
+    }
 }
 
 /// Judge a past action using only what its own session had established. The

@@ -1,4 +1,4 @@
-//! Connecting to Claude Code, disconnecting, and checking the connection.
+//! Connecting to coding agents (Claude Code, Codex, agy), disconnecting, and checking the connection.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -6,29 +6,41 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 use diffguard::Mode;
-use diffguard::adapters::claude_code::MATCHER;
+use diffguard::adapters::{agy, claude_code, codex};
 use serde_json::{Map, Value, json};
 
-use super::{Result, home, load_rules, read_if_exists, rules_path};
+use super::{AgentScope, AgentTarget, Result, home, load_rules, read_if_exists, rules_path};
 
 /// The first Claude Code release that can block when a hook itself fails.
 const FAILS_CLOSED: (u32, u32, u32) = (2, 1, 295);
 
-pub fn init(project: bool, mode: Mode, dry_run: bool) -> Result<()> {
+pub fn init(scope: AgentScope, project: bool, mode: Mode, dry_run: bool) -> Result<()> {
     let home = home()?;
     // A broken rules file would block every action as soon as we connect.
     load_rules(&home, None)?;
     let exe = env::current_exe()?;
-    let path = settings_path(&home, project)?;
-    let mut settings = read_settings(&path)?;
-    let before = settings.clone();
-    remove_hook(&mut settings);
-    add_hook(&mut settings, &exe).map_err(|e| format!("{}: {e}", path.display()))?;
 
     let rules = rules_path(&home);
     let new_rules = !rules.exists();
+
+    let mut targets_to_write = Vec::new();
+    for &agent in scope.targets() {
+        let path = settings_path(agent, &home, project)?;
+        let mut settings = read_settings(&path)?;
+        let before = settings.clone();
+        remove_hook(agent, &mut settings);
+        add_hook(agent, &mut settings, &exe).map_err(|e| format!("{}: {e}", path.display()))?;
+        targets_to_write.push((agent, path, before, settings));
+    }
+
     if dry_run {
-        println!("Would write {}:\n{}", path.display(), serde_json::to_string_pretty(&settings)?);
+        for (_, path, _, settings) in &targets_to_write {
+            println!(
+                "Would write {}:\n{}",
+                path.display(),
+                serde_json::to_string_pretty(settings)?
+            );
+        }
         if new_rules {
             println!("\nWould write {}:\n{}", rules.display(), starter_rules(mode));
         }
@@ -41,12 +53,21 @@ pub fn init(project: bool, mode: Mode, dry_run: bool) -> Result<()> {
     } else {
         println!("Kept your rules in {}.", rules.display());
     }
-    if settings == before {
-        println!("Already connected in {}.", path.display());
-    } else {
-        save_settings(&path, &settings)?;
-        println!("Connected in {}.", path.display());
+
+    for (agent, path, before, settings) in targets_to_write {
+        if settings == before {
+            println!("Already connected ({}) in {}.", agent_label(agent), path.display());
+        } else {
+            save_settings(&path, &settings)?;
+            println!("Connected ({}) in {}.", agent_label(agent), path.display());
+        }
+        if agent == AgentTarget::Codex {
+            println!(
+                "Note: Codex requires trusting new hooks interactively via `/hooks` in a session."
+            );
+        }
     }
+
     if exe.components().any(|c| c.as_os_str() == "target") {
         println!(
             "\nWarning: this is a build folder ({}). If it is cleaned, every action will be \
@@ -58,86 +79,69 @@ pub fn init(project: bool, mode: Mode, dry_run: bool) -> Result<()> {
     Ok(())
 }
 
-pub fn uninstall(project: bool) -> Result<()> {
-    let path = settings_path(&home()?, project)?;
-    let mut settings = read_settings(&path)?;
-    if remove_hook(&mut settings) {
-        save_settings(&path, &settings)?;
-        println!("Disconnected in {}. Your rules were kept.", path.display());
-    } else {
-        println!("Not connected in {}.", path.display());
+pub fn uninstall(scope: AgentScope, project: bool) -> Result<()> {
+    let home = home()?;
+    for &agent in scope.targets() {
+        let path = settings_path(agent, &home, project)?;
+        let mut settings = read_settings(&path)?;
+        if remove_hook(agent, &mut settings) {
+            save_settings(&path, &settings)?;
+            println!(
+                "Disconnected ({}) in {}. Your rules were kept.",
+                agent_label(agent),
+                path.display()
+            );
+        } else {
+            println!("Not connected ({}) in {}.", agent_label(agent), path.display());
+        }
     }
     Ok(())
 }
 
 /// Returns whether everything that matters is working.
-pub fn doctor(json: bool) -> Result<bool> {
+pub fn doctor(scope: Option<AgentScope>, json: bool) -> Result<bool> {
     let home = home()?;
     let mut checks = vec![];
-    let mut report = |ok: bool, message: String| {
-        checks.push((if ok { "ok" } else { "fail" }, message));
-    };
 
     let cwd = env::current_dir()?;
     match load_rules(&home, cwd.to_str()) {
-        Ok(rules) => report(true, format!("rules are valid ({} mode)", rules.mode().name())),
-        Err(e) => report(false, format!("rules: {e}")),
+        Ok(rules) => checks.push(("ok", format!("rules are valid ({} mode)", rules.mode().name()))),
+        Err(e) => checks.push(("fail", format!("rules: {e}"))),
     }
 
-    let mut connected = false;
-    for project in [false, true] {
-        let path = settings_path(&home, project)?;
-        let settings = match read_settings(&path) {
-            Ok(settings) => settings,
-            Err(e) => {
-                report(false, e.to_string());
-                continue;
-            }
-        };
-        if settings.get("disableAllHooks") == Some(&Value::Bool(true)) {
-            report(false, format!("{} turns all hooks off", path.display()));
-        }
-        for (group, hook) in our_hooks(&settings) {
-            connected = true;
-            let scope = if project { " --project" } else { "" };
-            if group["matcher"] != MATCHER
-                || hook["onFailure"] != "block"
-                || hook["type"] != "command"
-            {
-                report(
-                    false,
-                    format!(
-                        "{} differs from the current hook configuration. Run `diffguard init{scope}` to refresh it.",
-                        path.display()
-                    ),
-                );
-                continue;
-            }
-            let program = hook["command"].as_str().unwrap_or("");
-            match self_test(program) {
-                Ok(()) => report(true, format!("connected in {} and blocking", path.display())),
-                Err(e) => report(false, format!("connected in {}, but {e}", path.display())),
+    match scope {
+        Some(explicit) => {
+            for &agent in explicit.targets() {
+                check_agent(agent, &home, true, &mut checks)?;
             }
         }
-    }
-    if !connected {
-        report(false, "not connected to Claude Code; run `diffguard init`".into());
+        None => {
+            // Check all agents; require at least one to be connected, and check
+            // Claude Code version if Claude Code is connected or none are.
+            let mut any_connected = false;
+            let mut claude_connected = false;
+            for &agent in AgentScope::All.targets() {
+                let connected = check_agent(agent, &home, false, &mut checks)?;
+                if connected {
+                    any_connected = true;
+                    if agent == AgentTarget::Claude {
+                        claude_connected = true;
+                    }
+                }
+            }
+            if !any_connected {
+                checks.push((
+                    "fail",
+                    "not connected to any agent; run `diffguard init` (or `--agent codex` / `--agent agy`)"
+                        .into(),
+                ));
+            }
+            if claude_connected || !any_connected {
+                check_claude_version(&mut checks);
+            }
+        }
     }
 
-    match claude_version() {
-        Some(v) if v >= FAILS_CLOSED => {
-            report(true, format!("Claude Code {}.{}.{}", v.0, v.1, v.2))
-        }
-        Some(v) => report(
-            false,
-            format!(
-                "Claude Code {}.{}.{} lets actions through if diffguard fails to start; \
-                 update to {}.{}.{} or later",
-                v.0, v.1, v.2, FAILS_CLOSED.0, FAILS_CLOSED.1, FAILS_CLOSED.2
-            ),
-        ),
-        None => checks.push(("unknown", "could not find the version of Claude Code".into())),
-    }
     let healthy = checks.iter().all(|(status, _)| *status != "fail");
     if json {
         let checks: Vec<_> = checks
@@ -158,14 +162,175 @@ pub fn doctor(json: bool) -> Result<bool> {
     Ok(healthy)
 }
 
+fn check_agent(
+    agent: AgentTarget,
+    home: &str,
+    require_connected: bool,
+    checks: &mut Vec<(&'static str, String)>,
+) -> Result<bool> {
+    let mut connected = false;
+    for project in [false, true] {
+        let path = settings_path(agent, home, project)?;
+        if !path.exists() {
+            continue;
+        }
+        let settings = match read_settings(&path) {
+            Ok(settings) => settings,
+            Err(e) => {
+                checks.push(("fail", e.to_string()));
+                continue;
+            }
+        };
+        if agent == AgentTarget::Claude
+            && settings.get("disableAllHooks") == Some(&Value::Bool(true))
+        {
+            checks.push(("fail", format!("{} turns all hooks off", path.display())));
+        }
+        if agent == AgentTarget::Agy
+            && settings.pointer("/diffguard/enabled") == Some(&Value::Bool(false))
+        {
+            checks.push(("fail", format!("{} disables the diffguard hook", path.display())));
+        }
+        for (group, hook) in our_hooks(agent, &settings) {
+            connected = true;
+            let scope_flag = if project { " --project" } else { "" };
+            let agent_flag = match agent {
+                AgentTarget::Claude => "",
+                AgentTarget::Codex => " --agent codex",
+                AgentTarget::Agy => " --agent agy",
+            };
+            if !hook_matches_current(agent, group, hook) {
+                checks.push((
+                    "fail",
+                    format!(
+                        "{} differs from the current hook configuration. Run `diffguard init{agent_flag}{scope_flag}` to refresh it.",
+                        path.display()
+                    ),
+                ));
+                continue;
+            }
+            let raw_cmd = hook["command"].as_str().unwrap_or("");
+            let program = extract_program(agent, raw_cmd);
+            match self_test(agent, program) {
+                Ok(()) => checks.push((
+                    "ok",
+                    format!(
+                        "connected ({}) in {} and blocking",
+                        agent_label(agent),
+                        path.display()
+                    ),
+                )),
+                Err(e) => checks.push((
+                    "fail",
+                    format!("connected ({}) in {}, but {e}", agent_label(agent), path.display()),
+                )),
+            }
+        }
+    }
+    if require_connected && !connected {
+        let hint = match agent {
+            AgentTarget::Claude => "diffguard init",
+            AgentTarget::Codex => "diffguard init --agent codex",
+            AgentTarget::Agy => "diffguard init --agent agy",
+        };
+        checks.push(("fail", format!("not connected to {}; run `{hint}`", agent_label(agent))));
+    }
+    if require_connected && agent == AgentTarget::Claude {
+        check_claude_version(checks);
+    }
+    Ok(connected)
+}
+
+fn check_claude_version(checks: &mut Vec<(&'static str, String)>) {
+    match claude_version() {
+        Some(v) if v >= FAILS_CLOSED => {
+            checks.push(("ok", format!("Claude Code {}.{}.{}", v.0, v.1, v.2)))
+        }
+        Some(v) => checks.push((
+            "fail",
+            format!(
+                "Claude Code {}.{}.{} lets actions through if diffguard fails to start; \
+                 update to {}.{}.{} or later",
+                v.0, v.1, v.2, FAILS_CLOSED.0, FAILS_CLOSED.1, FAILS_CLOSED.2
+            ),
+        )),
+        None => checks.push(("unknown", "could not find the version of Claude Code".into())),
+    }
+}
+
+fn agent_label(agent: AgentTarget) -> &'static str {
+    match agent {
+        AgentTarget::Claude => "Claude Code",
+        AgentTarget::Codex => "Codex",
+        AgentTarget::Agy => "agy",
+    }
+}
+
+fn hook_matches_current(agent: AgentTarget, group: &Value, hook: &Value) -> bool {
+    match agent {
+        AgentTarget::Claude => {
+            group["matcher"] == claude_code::MATCHER
+                && hook["onFailure"] == "block"
+                && hook["type"] == "command"
+        }
+        AgentTarget::Codex => group["matcher"] == codex::MATCHER && hook["type"] == "command",
+        AgentTarget::Agy => {
+            group["matcher"] == agy::MATCHER
+                && (hook["type"].is_null() || hook["type"] == "command")
+        }
+    }
+}
+
+/// Extract the executable path from a hook's `command` field.
+fn extract_program(agent: AgentTarget, raw: &str) -> &str {
+    match agent {
+        AgentTarget::Claude => raw,
+        AgentTarget::Codex | AgentTarget::Agy => {
+            let trimmed = raw.trim();
+            if let Some(rest) = trimmed.strip_prefix('"')
+                && let Some(end) = rest.find('"')
+            {
+                return &rest[..end];
+            }
+            trimmed.split_whitespace().next().unwrap_or(trimmed)
+        }
+    }
+}
+
 /// Ask the installed hook about a disastrous command. It is judged, never run.
-fn self_test(program: &str) -> std::result::Result<(), String> {
-    let input = json!({
-        "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
-        "cwd": "/", "session_id": "doctor",
-    });
+fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), String> {
+    let (args, input): (&[&str], Value) = match agent {
+        AgentTarget::Claude => (
+            &["check"],
+            json!({
+                "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
+                "cwd": "/", "session_id": "doctor",
+            }),
+        ),
+        AgentTarget::Codex => (
+            &["check", "--agent", "codex"],
+            json!({
+                "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
+                "cwd": "/", "session_id": "doctor",
+            }),
+        ),
+        AgentTarget::Agy => (
+            &["check", "--agent", "agy"],
+            json!({
+                "conversationId": "doctor",
+                "cwd": "/",
+                "workspacePaths": ["/"],
+                "hookEventName": "PreToolUse",
+                "toolCall": {
+                    "id": "doctor-1",
+                    "name": "run_command",
+                    "args": { "CommandLine": "rm -rf /" }
+                }
+            }),
+        ),
+    };
     let mut child = Command::new(program)
-        .arg("check")
+        .args(args)
         // Keeps the test out of the real log.
         .env("DIFFGUARD_NO_LOG", "1")
         .stdin(Stdio::piped())
@@ -178,7 +343,13 @@ fn self_test(program: &str) -> std::result::Result<(), String> {
     }
     let output = child.wait_with_output().map_err(|e| e.to_string())?;
     let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-    if reply["hookSpecificOutput"]["permissionDecision"] == "deny" {
+    let blocked = match agent {
+        AgentTarget::Claude | AgentTarget::Codex => {
+            reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+        }
+        AgentTarget::Agy => reply["decision"] == "deny",
+    };
+    if blocked {
         Ok(())
     } else {
         Err(format!("it did not block a test: {}", String::from_utf8_lossy(&output.stderr).trim()))
@@ -223,14 +394,32 @@ mode = "{}"
     )
 }
 
-fn settings_path(home: &str, project: bool) -> Result<PathBuf> {
-    if project {
-        // The local file, because the path to this program is specific to this machine.
-        return Ok(env::current_dir()?.join(".claude/settings.local.json"));
+fn settings_path(agent: AgentTarget, home: &str, project: bool) -> Result<PathBuf> {
+    match agent {
+        AgentTarget::Claude => {
+            if project {
+                // The local file, because the path to this program is specific to this machine.
+                return Ok(env::current_dir()?.join(".claude/settings.local.json"));
+            }
+            let dir = env::var_os("CLAUDE_CONFIG_DIR")
+                .map_or_else(|| Path::new(home).join(".claude"), PathBuf::from);
+            Ok(dir.join("settings.json"))
+        }
+        AgentTarget::Codex => {
+            if project {
+                return Ok(env::current_dir()?.join(".codex/hooks.json"));
+            }
+            let dir = env::var_os("CODEX_HOME")
+                .map_or_else(|| Path::new(home).join(".codex"), PathBuf::from);
+            Ok(dir.join("hooks.json"))
+        }
+        AgentTarget::Agy => {
+            if project {
+                return Ok(env::current_dir()?.join(".agents/hooks.json"));
+            }
+            Ok(Path::new(home).join(".gemini/config/hooks.json"))
+        }
     }
-    let dir = env::var_os("CLAUDE_CONFIG_DIR")
-        .map_or_else(|| Path::new(home).join(".claude"), PathBuf::from);
-    Ok(dir.join("settings.json"))
 }
 
 fn read_settings(path: &Path) -> Result<Value> {
@@ -254,43 +443,113 @@ fn save_settings(path: &Path, settings: &Value) -> Result<()> {
     write_atomically(path, &(serde_json::to_string_pretty(settings)? + "\n"))
 }
 
-fn add_hook(settings: &mut Value, exe: &Path) -> std::result::Result<(), &'static str> {
+fn format_shell_command(exe: &str, agent_flag: &str) -> String {
+    if exe.contains(char::is_whitespace) {
+        format!("\"{exe}\" check --agent {agent_flag}")
+    } else {
+        format!("{exe} check --agent {agent_flag}")
+    }
+}
+
+fn add_hook(
+    agent: AgentTarget,
+    settings: &mut Value,
+    exe: &Path,
+) -> std::result::Result<(), &'static str> {
     let exe = exe.to_str().ok_or("the path to diffguard is not valid text")?;
-    let hooks = settings
-        .as_object_mut()
-        .ok_or("settings are not an object")?
-        .entry("hooks")
-        .or_insert_with(|| json!({}));
-    hooks
-        .as_object_mut()
-        .ok_or("`hooks` is not an object")?
-        .entry("PreToolUse")
-        .or_insert_with(|| json!([]))
-        .as_array_mut()
-        .ok_or("`hooks.PreToolUse` is not a list")?
-        .push(json!({
-            "matcher": MATCHER,
-            "hooks": [{
-                "type": "command",
-                "command": exe,
-                "args": ["check"],
-                "timeout": 10,
-                "onFailure": "block",
-            }],
-        }));
+    match agent {
+        AgentTarget::Claude => {
+            let hooks = settings
+                .as_object_mut()
+                .ok_or("settings are not an object")?
+                .entry("hooks")
+                .or_insert_with(|| json!({}));
+            hooks
+                .as_object_mut()
+                .ok_or("`hooks` is not an object")?
+                .entry("PreToolUse")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("`hooks.PreToolUse` is not a list")?
+                .push(json!({
+                    "matcher": claude_code::MATCHER,
+                    "hooks": [{
+                        "type": "command",
+                        "command": exe,
+                        "args": ["check"],
+                        "timeout": 10,
+                        "onFailure": "block",
+                    }],
+                }));
+        }
+        AgentTarget::Codex => {
+            let hooks = settings
+                .as_object_mut()
+                .ok_or("settings are not an object")?
+                .entry("hooks")
+                .or_insert_with(|| json!({}));
+            hooks
+                .as_object_mut()
+                .ok_or("`hooks` is not an object")?
+                .entry("PreToolUse")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("`hooks.PreToolUse` is not a list")?
+                .push(json!({
+                    "matcher": codex::MATCHER,
+                    "hooks": [{
+                        "type": "command",
+                        "command": format_shell_command(exe, "codex"),
+                        "timeout": 10,
+                    }],
+                }));
+        }
+        AgentTarget::Agy => {
+            let root = settings.as_object_mut().ok_or("hooks.json is not an object")?;
+            let entry = root.entry("diffguard").or_insert_with(|| json!({}));
+            let obj = entry.as_object_mut().ok_or("`diffguard` hook entry is not an object")?;
+            obj.entry("PreToolUse")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("`diffguard.PreToolUse` is not a list")?
+                .push(json!({
+                    "matcher": agy::MATCHER,
+                    "hooks": [{
+                        "type": "command",
+                        "command": format_shell_command(exe, "agy"),
+                        "timeout": 10,
+                    }],
+                }));
+        }
+    }
     Ok(())
 }
 
-fn is_ours(hook: &Value) -> bool {
-    hook["args"] == json!(["check"])
-        && hook["command"]
-            .as_str()
-            .is_some_and(|c| Path::new(c).file_name().is_some_and(|n| n == "diffguard"))
+fn is_diffguard_bin(path: &str) -> bool {
+    Path::new(path).file_stem().is_some_and(|n| n == "diffguard")
 }
 
-fn our_hooks(settings: &Value) -> Vec<(&Value, &Value)> {
-    settings["hooks"]["PreToolUse"]
-        .as_array()
+fn is_ours(agent: AgentTarget, hook: &Value) -> bool {
+    match agent {
+        AgentTarget::Claude => {
+            hook["args"] == json!(["check"])
+                && hook["command"].as_str().is_some_and(is_diffguard_bin)
+        }
+        AgentTarget::Codex => hook["command"].as_str().is_some_and(|cmd| {
+            is_diffguard_bin(extract_program(agent, cmd)) && cmd.contains("check")
+        }),
+        AgentTarget::Agy => hook["command"].as_str().is_some_and(|cmd| {
+            is_diffguard_bin(extract_program(agent, cmd)) && cmd.contains("check")
+        }),
+    }
+}
+
+fn our_hooks(agent: AgentTarget, settings: &Value) -> Vec<(&Value, &Value)> {
+    let groups = match agent {
+        AgentTarget::Claude | AgentTarget::Codex => settings["hooks"]["PreToolUse"].as_array(),
+        AgentTarget::Agy => settings["diffguard"]["PreToolUse"].as_array(),
+    };
+    groups
         .into_iter()
         .flatten()
         .flat_map(|group| {
@@ -298,32 +557,59 @@ fn our_hooks(settings: &Value) -> Vec<(&Value, &Value)> {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|h| is_ours(h))
+                .filter(move |h| is_ours(agent, h))
                 .map(move |hook| (group, hook))
         })
         .collect()
 }
 
 /// Remove our hook and any containers left empty by that. Returns whether it was there.
-fn remove_hook(settings: &mut Value) -> bool {
-    if our_hooks(settings).is_empty() {
+fn remove_hook(agent: AgentTarget, settings: &mut Value) -> bool {
+    if our_hooks(agent, settings).is_empty() {
         return false;
     }
-    let Some(groups) = settings["hooks"]["PreToolUse"].as_array_mut() else { return false };
-    groups.retain_mut(|group| {
-        let Some(hooks) = group["hooks"].as_array_mut() else { return true };
-        let had = hooks.len();
-        hooks.retain(|h| !is_ours(h));
-        had == hooks.len() || !hooks.is_empty()
-    });
-    if groups.is_empty()
-        && let Some(hooks) = settings["hooks"].as_object_mut()
-    {
-        hooks.shift_remove("PreToolUse");
-        if hooks.is_empty()
-            && let Some(settings) = settings.as_object_mut()
-        {
-            settings.shift_remove("hooks");
+    match agent {
+        AgentTarget::Claude | AgentTarget::Codex => {
+            let Some(groups) = settings["hooks"]["PreToolUse"].as_array_mut() else {
+                return false;
+            };
+            groups.retain_mut(|group| {
+                let Some(hooks) = group["hooks"].as_array_mut() else { return true };
+                let had = hooks.len();
+                hooks.retain(|h| !is_ours(agent, h));
+                had == hooks.len() || !hooks.is_empty()
+            });
+            if groups.is_empty()
+                && let Some(hooks) = settings["hooks"].as_object_mut()
+            {
+                hooks.shift_remove("PreToolUse");
+                if hooks.is_empty()
+                    && let Some(settings) = settings.as_object_mut()
+                {
+                    settings.shift_remove("hooks");
+                }
+            }
+        }
+        AgentTarget::Agy => {
+            let Some(groups) = settings["diffguard"]["PreToolUse"].as_array_mut() else {
+                return false;
+            };
+            groups.retain_mut(|group| {
+                let Some(hooks) = group["hooks"].as_array_mut() else { return true };
+                let had = hooks.len();
+                hooks.retain(|h| !is_ours(agent, h));
+                had == hooks.len() || !hooks.is_empty()
+            });
+            if groups.is_empty()
+                && let Some(entry) = settings["diffguard"].as_object_mut()
+            {
+                entry.shift_remove("PreToolUse");
+                if entry.is_empty()
+                    && let Some(root) = settings.as_object_mut()
+                {
+                    root.shift_remove("diffguard");
+                }
+            }
         }
     }
     true
@@ -357,25 +643,35 @@ mod tests {
 
     #[test]
     fn adding_then_removing_restores_the_original() {
-        for original in [
-            json!({}),
-            json!({ "model": "opus", "hooks": { "Stop": [] } }),
-            json!({ "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "mine" }] }] } }),
-        ] {
-            let mut settings = original.clone();
-            add_hook(&mut settings, Path::new("/bin/diffguard")).unwrap();
-            assert_eq!(our_hooks(&settings).len(), 1);
-            assert!(remove_hook(&mut settings));
-            assert_eq!(settings, original);
+        for agent in [AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy] {
+            for original in [
+                json!({}),
+                json!({ "model": "opus", "hooks": { "Stop": [] } }),
+                json!({ "hooks": { "PreToolUse": [{ "matcher": "Bash", "hooks": [{ "type": "command", "command": "mine" }] }] } }),
+                json!({ "other-hook": { "PreToolUse": [{ "matcher": "run_command", "hooks": [{ "command": "./x.sh" }] }] } }),
+            ] {
+                let mut settings = original.clone();
+                add_hook(agent, &mut settings, Path::new("/bin/diffguard")).unwrap();
+                assert_eq!(our_hooks(agent, &settings).len(), 1);
+                assert!(remove_hook(agent, &mut settings));
+                assert_eq!(settings, original);
+            }
         }
     }
 
     #[test]
     fn unexpected_shapes_are_refused() {
         for mut settings in [json!({ "hooks": [] }), json!({ "hooks": { "PreToolUse": {} } })] {
-            assert!(!remove_hook(&mut settings));
-            assert!(add_hook(&mut settings, Path::new("/bin/diffguard")).is_err());
+            assert!(!remove_hook(AgentTarget::Claude, &mut settings));
+            assert!(
+                add_hook(AgentTarget::Claude, &mut settings, Path::new("/bin/diffguard")).is_err()
+            );
+            assert!(
+                add_hook(AgentTarget::Codex, &mut settings, Path::new("/bin/diffguard")).is_err()
+            );
         }
+        let mut bad_agy = json!({ "diffguard": [] });
+        assert!(add_hook(AgentTarget::Agy, &mut bad_agy, Path::new("/bin/diffguard")).is_err());
     }
 
     #[test]

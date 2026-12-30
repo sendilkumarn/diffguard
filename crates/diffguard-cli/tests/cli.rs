@@ -14,6 +14,7 @@ fn command(home: &Path) -> Command {
         .env("HOME", home)
         .env_remove("CLAUDE_CONFIG_DIR")
         .env_remove("CLAUDE_PROJECT_DIR")
+        .env_remove("CODEX_HOME")
         .current_dir(home);
     command
 }
@@ -824,4 +825,135 @@ fn doctor_reports_stale_hooks_and_init_repairs_them() {
     assert!(output.status.success(), "{output:?}");
     let report: Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!(report["healthy"], true);
+}
+
+#[test]
+fn codex_check_init_doctor_scan_and_uninstall() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let cwd = h.join("app");
+    fs::create_dir_all(&cwd).unwrap();
+
+    // Live check with --agent codex
+    let mut child = command(h)
+        .args(["check", "--agent", "codex"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let payload = json!({
+        "session_id": "codex-1",
+        "hook_event_name": "PreToolUse",
+        "cwd": cwd,
+        "tool_name": "shell",
+        "tool_input": { "command": ["bash", "-lc", "rm -rf /"] }
+    });
+    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert_eq!(decision(&output), "deny");
+
+    // Init, doctor, uninstall for Codex
+    let hooks = h.join(".codex/hooks.json");
+    assert!(run(h, &["init", "--agent", "codex"]).status.success());
+    assert!(fs::read_to_string(&hooks).unwrap().contains("check --agent codex"));
+    let doc = stdout(&run(h, &["doctor", "--agent", "codex"]));
+    assert!(doc.contains("connected (Codex)") && doc.contains("and blocking"), "{doc}");
+
+    // Scan Codex rollout JSONL
+    let rollout = [
+        json!({"timestamp": "2026-12-30T10:00:00Z", "type": "session_meta", "payload": {"id": "sess-codex-1", "cwd": cwd}}).to_string(),
+        json!({"timestamp": "2026-12-30T10:00:05Z", "type": "response_item", "payload": {"type": "function_call", "call_id": "c1", "name": "shell", "arguments": "{\"command\":[\"bash\",\"-lc\",\"git push --force\"]}"}}).to_string(),
+        json!({"timestamp": "2026-12-30T10:00:06Z", "type": "tool_call", "tool_use_id": "c2", "tool_name": "apply_patch", "tool_input": {"input": "*** Begin Patch\n*** Delete File: /etc/passwd\n*** End Patch"}}).to_string(),
+    ];
+    write(&h.join(".codex/sessions/2026/12/30/rollout-1.jsonl"), &rollout.join("\n"));
+    let scan_out = stdout(&run(h, &["scan", "--agent", "codex"]));
+    assert!(scan_out.contains("Checked 2 actions in 1 session files"), "{scan_out}");
+    assert!(
+        scan_out.contains("force_push")
+            || scan_out.contains("rewrites or deletes remote git history"),
+        "{scan_out}"
+    );
+
+    assert!(run(h, &["uninstall", "--agent", "codex"]).status.success());
+    assert!(!run(h, &["doctor", "--agent", "codex"]).status.success());
+}
+
+#[test]
+fn agy_check_init_doctor_scan_and_uninstall() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let cwd = h.join("app");
+    fs::create_dir_all(&cwd).unwrap();
+
+    // Live check with --agent agy (and auto-detection)
+    for args in [&["check", "--agent", "agy"][..], &["check"][..]] {
+        let mut child = command(h)
+            .args(args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let payload = json!({
+            "conversationId": "conv-1",
+            "workspacePaths": [cwd],
+            "cwd": cwd,
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "id": "t1",
+                "name": "run_command",
+                "args": { "CommandLine": "rm -rf /" }
+            }
+        });
+        child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success());
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(reply["decision"], "deny");
+    }
+
+    // Error handling for --agent agy emits deny JSON with exit 0 (since agy fails open on non-zero)
+    let mut bad = command(h)
+        .args(["check", "--agent", "agy"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    bad.stdin.take().unwrap().write_all(b"not json").unwrap();
+    let bad_out = bad.wait_with_output().unwrap();
+    assert!(bad_out.status.success());
+    let bad_reply: Value = serde_json::from_slice(&bad_out.stdout).unwrap();
+    assert_eq!(bad_reply["decision"], "deny");
+
+    // Init, doctor, uninstall for agy
+    let hooks = h.join(".gemini/config/hooks.json");
+    assert!(run(h, &["init", "--agent", "agy"]).status.success());
+    assert!(fs::read_to_string(&hooks).unwrap().contains("check --agent agy"));
+    let doc = stdout(&run(h, &["doctor", "--agent", "agy"]));
+    assert!(doc.contains("connected (agy)") && doc.contains("and blocking"), "{doc}");
+
+    // Scan agy transcripts
+    let transcript = [
+        json!({"step_index": 0, "type": "USER_INPUT", "created_at": "2026-12-30T10:00:00Z", "cwd": cwd}).to_string(),
+        json!({"step_index": 1, "type": "PLANNER_RESPONSE", "created_at": "2026-12-30T10:00:01Z", "tool_calls": [{"name": "run_command", "args": {"CommandLine": "\"git push --force\""}}]}).to_string(),
+    ];
+    write(
+        &h.join(".gemini/antigravity-cli/brain/conv-1234/.system_generated/logs/transcript.jsonl"),
+        &transcript.join("\n"),
+    );
+    // Also write transcript_full.jsonl to ensure it is not double-counted.
+    write(
+        &h.join(
+            ".gemini/antigravity-cli/brain/conv-1234/.system_generated/logs/transcript_full.jsonl",
+        ),
+        &transcript.join("\n"),
+    );
+    let scan_out = stdout(&run(h, &["scan", "--agent", "agy"]));
+    assert!(scan_out.contains("Checked 1 actions in 1 session files"), "{scan_out}");
+    assert!(scan_out.contains("rewrites or deletes remote git history"), "{scan_out}");
+
+    assert!(run(h, &["uninstall", "--agent", "agy"]).status.success());
+    assert!(!run(h, &["doctor", "--agent", "agy"]).status.success());
 }

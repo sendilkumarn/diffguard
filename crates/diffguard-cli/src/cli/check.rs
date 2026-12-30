@@ -4,51 +4,115 @@ use std::io::{self, Read, Write};
 use std::panic;
 use std::process::ExitCode;
 
-use diffguard::adapters::claude_code::{HookInput, action_from_tool, hook_reply};
+use diffguard::adapters::{agy, claude_code, codex};
 use diffguard::{Decision, Verdict, decide};
+use serde_json::Value;
 
-use super::{Result, home, live_context, load_rules, log, word};
+use super::{AgentTarget, Result, home, live_context, load_rules, log, word};
 
-/// Claude Code treats exit code 2 as "block"; most others let the action run.
+/// Claude Code and Codex treat exit code 2 as "block"; most others let the action run.
 const BLOCK: u8 = 2;
 const MAX_INPUT: u64 = 64 << 20;
 
-pub fn run() -> ExitCode {
+pub fn run(agent: Option<AgentTarget>) -> ExitCode {
     // The default message could echo part of a command, and commands can hold secrets.
     panic::set_hook(Box::new(|_| {}));
-    match panic::catch_unwind(check) {
+    match panic::catch_unwind(|| check(agent)) {
         Ok(Ok(())) => ExitCode::SUCCESS,
         Ok(Err(e)) => {
-            eprintln!("diffguard could not check this action, so it was blocked. {e}");
-            ExitCode::from(BLOCK)
+            let msg = format!("diffguard could not check this action, so it was blocked. {e}");
+            emit_error(agent, &msg)
         }
         Err(_) => {
-            eprintln!("diffguard crashed while checking this action, so it was blocked.");
-            ExitCode::from(BLOCK)
+            let msg = "diffguard crashed while checking this action, so it was blocked.";
+            emit_error(agent, msg)
         }
     }
 }
 
-fn check() -> Result<()> {
+fn emit_error(agent: Option<AgentTarget>, msg: &str) -> ExitCode {
+    if agent == Some(AgentTarget::Agy) {
+        // Antigravity fails open on non-zero exit codes in user/workspace hooks
+        // and blocks on stdout `{"decision": "deny", "reason": "..."}` with exit 0.
+        if let Some(reply) = agy::hook_reply(Verdict::Block, msg) {
+            let _ = writeln!(io::stdout().lock(), "{reply}");
+        }
+        eprintln!("{msg}");
+        return ExitCode::SUCCESS;
+    }
+    eprintln!("{msg}");
+    ExitCode::from(BLOCK)
+}
+
+fn check(agent: Option<AgentTarget>) -> Result<()> {
     let mut text = String::new();
     io::stdin().take(MAX_INPUT).read_to_string(&mut text)?;
-    let input: HookInput =
-        serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
-    let Some(action) = action_from_tool(&input.tool_name, &input.tool_input) else {
-        return Ok(());
-    };
-    let home = home()?;
-    let project = std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_else(|_| input.cwd.clone());
-    let rules = load_rules(&home, Some(&project))?;
-    let decision = decide(&action, &live_context(&input.cwd, &project, &home), &rules);
 
-    if let Some(reply) = hook_reply(decision.verdict, &reason(&decision)) {
+    let resolved = match agent {
+        Some(a) => a,
+        None => {
+            let raw: Value =
+                serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            if raw.get("toolCall").is_some() { AgentTarget::Agy } else { AgentTarget::Claude }
+        }
+    };
+
+    let (action, cwd, project, session_id) = match resolved {
+        AgentTarget::Claude => {
+            let input: claude_code::HookInput =
+                serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            let Some(action) = claude_code::action_from_tool(&input.tool_name, &input.tool_input)
+            else {
+                return Ok(());
+            };
+            let project = std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_else(|_| input.cwd.clone());
+            (action, input.cwd, project, input.session_id)
+        }
+        AgentTarget::Codex => {
+            let input: codex::HookInput =
+                serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            let Some(action) = codex::action_from_tool(&input.tool_name, &input.tool_input) else {
+                return Ok(());
+            };
+            let project = input.cwd.clone();
+            (action, input.cwd, project, input.session_id)
+        }
+        AgentTarget::Agy => {
+            let input: agy::HookInput =
+                serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            let Some(action) = agy::action_from_tool(&input.tool_call.name, &input.tool_call.args)
+            else {
+                return Ok(());
+            };
+            let project = input
+                .workspace_paths
+                .first()
+                .filter(|p| !p.is_empty())
+                .cloned()
+                .unwrap_or_else(|| input.cwd.clone());
+            let cwd = if input.cwd.is_empty() { project.clone() } else { input.cwd };
+            (action, cwd, project, input.conversation_id)
+        }
+    };
+
+    let home = home()?;
+    let rules = load_rules(&home, Some(&project))?;
+    let decision = decide(&action, &live_context(&cwd, &project, &home), &rules);
+    let reason_text = reason(&decision);
+
+    let reply = match resolved {
+        AgentTarget::Claude => claude_code::hook_reply(decision.verdict, &reason_text),
+        AgentTarget::Codex => codex::hook_reply(decision.verdict, &reason_text),
+        AgentTarget::Agy => agy::hook_reply(decision.verdict, &reason_text),
+    };
+
+    if let Some(reply) = reply {
         let mut out = io::stdout().lock();
         writeln!(out, "{reply}")?;
         out.flush()?;
         // A full disk should not stop work, and the reply is already sent.
         if std::env::var_os("DIFFGUARD_NO_LOG").is_none() {
-            let _ = log::record(&home, &input.session_id, &project, &decision);
+            let _ = log::record(&home, &session_id, &project, &decision);
         }
     }
     Ok(())

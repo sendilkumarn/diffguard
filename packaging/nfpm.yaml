@@ -1,0 +1,30 @@
+# nFPM packaging configuration for Linux .deb and .rpm packages.
+# Used in .github/workflows/release.yml:
+#   NFPM_ARCH=amd64 VERSION=0.5.0 BINARY=target/x86_64-unknown-linux-musl/release/diffguard \
+#     nfpm package --config packaging/nfpm.yaml --packager deb --target dist/
+name: diffguard
+arch: "${NFPM_ARCH}"
+platform: linux
+version: "${VERSION}"
+section: utils
+priority: optional
+maintainer: "Sendil Kumar N <https://github.com/sendilkumarn/diffguard>"
+description: |
+  Catches common dangerous actions by coding agents before they run.
+  Works with Claude Code, OpenAI Codex CLI, and Antigravity (agy).
+homepage: "https://github.com/sendilkumarn/diffguard"
+license: Apache-2.0
+
+contents:
+  - src: "${BINARY}"
+    dst: /usr/bin/diffguard
+    file_info:
+      mode: 0755
+  - src: README.md
+    dst: /usr/share/doc/diffguard/README.md
+    file_info:
+      mode: 0644
+  - src: LICENSE
+    dst: /usr/share/licenses/diffguard/LICENSE
+    file_info:
+      mode: 0644

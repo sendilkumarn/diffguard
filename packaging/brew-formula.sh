@@ -5,10 +5,11 @@
 # The formula lives in a tap of its own, which Homebrew requires to be a
 # repository named homebrew-<tap>:
 #
-#   ./packaging/brew-formula.sh 0.4.0 > ../homebrew-diffguard/Formula/diffguard.rb
+#   ./packaging/brew-formula.sh 0.5.0 > ../homebrew-diffguard/Formula/diffguard.rb
 #
-# and then `brew install sendilkumarn/diffguard/diffguard` works. Run it after
-# the release is published, since it reads the uploaded checksums.
+# and then `brew install sendilkumarn/diffguard/diffguard` works on macOS and
+# Linux. Run it after the release is published, since it reads the uploaded
+# checksums.
 
 set -eu
 
@@ -26,6 +27,8 @@ sum_for() {
   printf '%s' "$hash"
 }
 
+arm_macos="$(sum_for aarch64-apple-darwin)"
+intel_macos="$(sum_for x86_64-apple-darwin)"
 arm_linux="$(sum_for aarch64-unknown-linux-musl)"
 intel_linux="$(sum_for x86_64-unknown-linux-musl)"
 
@@ -36,7 +39,16 @@ class Diffguard < Formula
   homepage "https://github.com/$repo"
   license "Apache-2.0"
 
-  depends_on :linux
+  on_macos do
+    on_arm do
+      url "$base/diffguard-aarch64-apple-darwin.tar.gz"
+      sha256 "$arm_macos"
+    end
+    on_intel do
+      url "$base/diffguard-x86_64-apple-darwin.tar.gz"
+      sha256 "$intel_macos"
+    end
+  end
 
   on_linux do
     on_arm do
@@ -60,12 +72,14 @@ class Diffguard < Formula
 
   def caveats
     <<~EOS
-      Turn it on for new Claude Code sessions:
-        diffguard init
+      Turn it on for new agent sessions:
+        diffguard init                 # Claude Code
+        diffguard init --agent codex   # OpenAI Codex CLI
+        diffguard init --agent agy     # Antigravity (agy)
         diffguard doctor
 
-      Run \`diffguard uninstall\` before removing this formula. If Claude Code
-      cannot start diffguard, it blocks every action it would have checked.
+      Run \`diffguard uninstall\` before removing this formula. If an agent
+      cannot start diffguard, it may block every action it would have checked.
     EOS
   end
 

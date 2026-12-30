@@ -2,6 +2,7 @@
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -46,12 +47,11 @@ pub fn record(home: &str, session: &str, project: &str, decision: &Decision) -> 
     })?;
     line.push('\n');
     // One write in append mode, so parallel sessions don't mix their lines.
-    OpenOptions::new()
-        .create(true)
-        .append(true)
-        .mode(0o600)
-        .open(&path)?
-        .write_all(line.as_bytes())?;
+    let mut opts = OpenOptions::new();
+    opts.create(true).append(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    opts.open(&path)?.write_all(line.as_bytes())?;
     Ok(())
 }
 

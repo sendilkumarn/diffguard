@@ -37,15 +37,17 @@ need() { command -v "$1" >/dev/null 2>&1 || die "$1 is required but not installe
 need curl
 need tar
 
-[ "$(uname -s)" = Linux ] || die "release binaries require Linux."
-
 case "$(uname -m)" in
   x86_64|amd64) arch=x86_64 ;;
   aarch64|arm64) arch=aarch64 ;;
   *) die "unsupported processor $(uname -m)." ;;
 esac
 
-target="$arch-unknown-linux-musl"
+case "$(uname -s)" in
+  Linux) target="$arch-unknown-linux-musl" ;;
+  Darwin) target="$arch-apple-darwin" ;;
+  *) die "unsupported operating system $(uname -s). On Windows, use install.ps1, scoop, or winget." ;;
+esac
 
 if [ "$version" = latest ]; then
   base="https://github.com/$REPO/releases/latest/download"
