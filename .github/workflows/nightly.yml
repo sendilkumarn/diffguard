@@ -42,33 +42,6 @@ jobs:
           name: nightly-${{ matrix.name }}
           path: diffguard-*.tar.gz
 
-  build-macos:
-    runs-on: macos-latest
-    timeout-minutes: 30
-    env:
-      TARGETS: "aarch64-apple-darwin x86_64-apple-darwin"
-    steps:
-      - uses: actions/checkout@v4
-      - name: Install Rust
-        run: |
-          set -euo pipefail
-          rustup toolchain install stable --profile minimal --target aarch64-apple-darwin --target x86_64-apple-darwin
-          rustup default stable
-      - run: cargo test --workspace --locked
-      - name: Build and package macOS tarballs
-        run: |
-          set -euo pipefail
-          for target in $TARGETS; do
-            cargo build --release --locked -p diffguard-cli --target "$target"
-            mkdir "diffguard-$target"
-            cp "target/$target/release/diffguard" README.md LICENSE "diffguard-$target/"
-            tar -czf "diffguard-$target.tar.gz" "diffguard-$target"
-          done
-      - uses: actions/upload-artifact@v4
-        with:
-          name: nightly-macos
-          path: diffguard-*.tar.gz
-
   build-windows:
     strategy:
       fail-fast: false
@@ -106,7 +79,7 @@ jobs:
           path: diffguard-*.zip
 
   publish:
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-windows]
     runs-on: ubuntu-latest
     permissions:
       contents: write
