@@ -723,7 +723,7 @@ fn remove_hook(agent: AgentTarget, settings: &mut Value) -> bool {
 }
 
 /// Replace a file in one step, so a crash cannot leave half of it.
-fn write_atomically(path: &Path, text: &str) -> Result<()> {
+pub(super) fn write_atomically(path: &Path, text: &str) -> Result<()> {
     // Settings are often a symlink into a dotfiles folder: replace what it points to.
     let path = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let dir = path.parent().ok_or("no parent folder")?;

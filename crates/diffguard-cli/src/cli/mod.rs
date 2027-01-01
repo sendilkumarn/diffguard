@@ -1,5 +1,6 @@
 //! The command line. Everything that touches files or the environment is here.
 
+mod allow;
 mod check;
 mod explain;
 mod log;
@@ -127,6 +128,36 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
+    /// Add and validate `[[allow]]` or `trust` entries in your user rules file
+    Allow {
+        /// Rule name for a new `[[allow]]` entry (e.g. `delete_outside`, `force_push`)
+        #[arg(long)]
+        rule: Option<String>,
+        /// Resolved path glob(s) for `[[allow]]` (must start with `/` or `~/`)
+        #[arg(long = "path", value_name = "GLOB")]
+        paths: Vec<String>,
+        /// Recognized command glob(s) for `[[allow]]`
+        #[arg(long = "command", value_name = "GLOB")]
+        commands: Vec<String>,
+        /// Program name(s) to add to `trust` (silences `unseen_code` in strict mode)
+        #[arg(long, value_name = "PROGRAM")]
+        trust: Vec<String>,
+        /// Validate and print the proposed rules without writing
+        #[arg(long)]
+        dry_run: bool,
+        /// Preview how the proposed rules change past sessions (like `scan --compare`)
+        #[arg(long)]
+        preview: bool,
+        /// Which agent's sessions to scan when `--preview` is set
+        #[arg(long, value_enum, default_value_t = AgentScope::Claude)]
+        agent: AgentScope,
+        /// Session history path when `--preview` is set
+        #[arg(long, value_name = "DIR")]
+        history_path: Option<PathBuf>,
+        /// Examples to show per change when `--preview` is set
+        #[arg(long, default_value_t = 3)]
+        examples: usize,
+    },
     /// Show what an action would do and how each mode treats it. Doesn't run it.
     Explain {
         /// Shell command to analyze
@@ -233,6 +264,27 @@ pub fn run() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
         },
+        Command::Allow {
+            rule,
+            paths,
+            commands,
+            trust,
+            dry_run,
+            preview,
+            agent,
+            history_path,
+            examples,
+        } => allow::run(allow::AllowOptions {
+            rule,
+            paths,
+            commands,
+            trust,
+            dry_run,
+            preview,
+            agent,
+            history_path,
+            examples,
+        }),
         Command::Explain { command, read, write, delete, recursive, json } => {
             explain::run(explain::ExplainOptions { command, read, write, delete, recursive, json })
         }
@@ -396,6 +448,23 @@ mod tests {
                 .unwrap()
                 .command,
             Command::Validate { path: Some(_), project: false, json: true }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "diffguard",
+                "allow",
+                "--rule",
+                "delete_outside",
+                "--path",
+                "~/.cache/**",
+                "--trust",
+                "cargo",
+                "--preview",
+                "--dry-run"
+            ])
+            .unwrap()
+            .command,
+            Command::Allow { rule: Some(_), dry_run: true, preview: true, .. }
         ));
         assert!(matches!(
             Cli::try_parse_from(["diffguard", "explain", "rm -rf /", "--json"]).unwrap().command,

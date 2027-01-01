@@ -155,6 +155,7 @@ Releases provide binaries for Linux (`x86_64`, `aarch64`, plus `.deb` and `.rpm`
 | `diffguard init` / `uninstall` | Connects to or disconnects from coding agents |
 | `diffguard doctor` | Checks the connection |
 | `diffguard validate [file]` | Validates user rules and `.diffguard.toml` policy files |
+| `diffguard allow` | Adds and validates `[[allow]]` or `trust` entries (with `--preview` against past sessions) |
 | `diffguard log` | Shows what was asked about or blocked |
 | `diffguard mcp-proxy -- <cmd>` | Wraps a stdio MCP server and guards its `tools/call` requests |
 
