@@ -431,12 +431,12 @@ mod tests {
         .unwrap();
         fs::write(
             subagent.join("session-sub.json"),
-            r#"{"sessionId":"s-sub","messages":[{"timestamp":"2026-06-02","toolCalls":[{"id":"3","name":"run_shell_command","args":{"command":"rm -rf build","dir_path":"/etc"}}]}]}"#,
+            r#"{"sessionId":"s-sub","cwd":"","messages":[{"timestamp":"2026-06-02","toolCalls":[{"id":"3","name":"run_shell_command","args":{"command":"rm -rf build","dir_path":"/etc"}},{"id":"4","name":"run_shell_command","args":{"command":"rm -rf build"}}]}]}"#,
         )
         .unwrap();
 
         let history = read_history(&dir).unwrap();
-        assert_eq!(history.actions.len(), 3);
+        assert_eq!(history.actions.len(), 4);
         let rules = crate::Rules::default();
         // `rm -rf build` inside `/work/myproj` is silent (build output in project).
         let build_del = &history.actions[0];
@@ -458,7 +458,7 @@ mod tests {
         );
         assert_eq!(d_root.verdict, Verdict::Block);
 
-        // Subagent session inherits `.project_root` and honors per-command `dir_path: /etc`.
+        // Subagent session inherits `.project_root` (even when `cwd: ""`) and honors per-command `dir_path: /etc`.
         let sub_del = &history.actions[2];
         assert_eq!(sub_del.project, "/work/myproj");
         assert_eq!(sub_del.cwd, "/etc");
@@ -468,6 +468,7 @@ mod tests {
             &rules,
         );
         assert_eq!(d_sub.verdict, Verdict::Block);
+        assert_eq!(history.actions[3].cwd, "/work/myproj");
 
         let _ = fs::remove_dir_all(&dir);
     }

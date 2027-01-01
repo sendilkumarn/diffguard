@@ -389,7 +389,7 @@ mod tests {
                 "\n",
                 r#"{"id":"2","conversation_id":"c1","cwd":"/proj","timestamp":"2026-06-01","command":"pwd"}"#,
                 "\n",
-                r#"{"conversation_id":"c1","cwd":"/proj","timestamp":"2026-06-01","message":{"content":[{"type":"tool_use","id":"3","name":"Shell","input":{"command":"rm -rf /"}},{"type":"tool_use","id":"3","name":"Shell","input":{"command":"rm -rf /"}}]}}"#,
+                r#"{"conversation_id":"c1","cwd":"/proj","timestamp":"2026-06-01","message":{"content":[{"type":"tool_use","id":"3","name":"Shell","input":{"command":"rm -rf /"}},{"type":"tool_use","id":"3","name":"Shell","input":{"command":"rm -rf /"}},{"type":"tool_use","id":"4","name":"Read","input":{"path":"/proj/.env"}}]}}"#,
                 "\n"
             ),
         )
@@ -398,14 +398,15 @@ mod tests {
         let (history, _) = read_history_segments(&dir).unwrap();
         assert_eq!(history.files, 1);
         assert_eq!(history.unreadable_lines, 1);
-        assert_eq!(history.actions.len(), 3);
+        assert_eq!(history.actions.len(), 4);
         assert_eq!(history.actions[0].session, "c1");
         assert_eq!(history.actions[0].project, "/proj");
         assert_eq!(history.actions[1].action, Action::Shell { command: "pwd".into() });
         assert_eq!(history.actions[2].action, Action::Shell { command: "rm -rf /".into() });
+        assert_eq!(history.actions[3].action, Action::ReadFile { path: "/proj/.env".into() });
 
         let plain = read_history(&dir).unwrap();
-        assert_eq!(plain.actions.len(), 3);
+        assert_eq!(plain.actions.len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 }
