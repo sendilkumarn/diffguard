@@ -15,7 +15,7 @@ steering one, that is trying to get around it. See [what it can't do](#what-it-c
 ## Install
 
 ```bash
-brew install sendilkumarn/diffguard/diffguard      # Linux (Homebrew)
+brew install sendilkumarn/tap/diffguard            # macOS & Linux (Homebrew)
 npx @sendilkumarn/diffguard --help                 # npm / npx (Linux, Windows)
 mise use -g ubi:sendilkumarn/diffguard             # mise / ubi (Linux, Windows)
 cargo binstall diffguard-cli                       # prebuilt release binary (Linux, Windows)
