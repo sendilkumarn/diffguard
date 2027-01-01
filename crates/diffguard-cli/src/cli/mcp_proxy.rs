@@ -60,7 +60,7 @@ pub fn run(server: Option<String>, command: Vec<String>) -> Result<ExitCode> {
     let stdin = io::stdin();
     let mut line = String::new();
     let mut stdin_reader = BufReader::new(stdin.lock());
-    while stdin_reader.read_line(&mut line)? > 0 {
+    while stdin_reader.read_line(&mut line)? != 0 {
         let outcome = inspect_rpc_line(&line, &server_name, &ctx, &rules);
         if let Some(forward) = outcome.forward {
             child_stdin.write_all(forward.as_bytes())?;
@@ -226,9 +226,23 @@ mod tests {
         assert!(out.forward.is_none());
         assert_eq!(out.denied.len(), 1);
 
-        // Malformed tools/call without a tool name fails closed instead of forwarding.
+        // Malformed tools/call without a tool name or with an empty name fails closed.
         let malformed = r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{}}"#;
         let out = inspect_rpc_line(malformed, "db", &ctx, &rules);
+        assert!(out.forward.is_none());
+        assert_eq!(out.denied.len(), 1);
+        let empty_name = r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":""}}"#;
+        let out = inspect_rpc_line(empty_name, "db", &ctx, &rules);
+        assert!(out.forward.is_none());
+        assert_eq!(out.denied.len(), 1);
+
+        // Pre-prefixed `MCP:` and `mcp__` tool names are recognized directly.
+        let cursor_prefixed = r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"MCP:read_file","arguments":{"path":"/home/u/app/.env"}}}"#;
+        let out = inspect_rpc_line(cursor_prefixed, "fs", &ctx, &rules);
+        assert!(out.forward.is_none());
+        assert_eq!(out.denied.len(), 1);
+        let claude_prefixed = r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"mcp__fs__read_file","arguments":{"path":"/home/u/app/.env"}}}"#;
+        let out = inspect_rpc_line(claude_prefixed, "fs", &ctx, &rules);
         assert!(out.forward.is_none());
         assert_eq!(out.denied.len(), 1);
 
