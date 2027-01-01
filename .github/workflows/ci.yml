@@ -45,6 +45,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: shellcheck --shell=sh install.sh packaging/brew-formula.sh
+      - run: node --test packaging/npm/install.test.js
 
   dependencies:
     runs-on: ubuntu-latest
