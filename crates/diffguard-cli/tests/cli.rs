@@ -1082,3 +1082,59 @@ fn scan_fail_on_exits_nonzero_when_threshold_is_met() {
             .success()
     );
 }
+
+#[test]
+fn explain_supports_json_and_file_action_flags() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let proj = h.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    // Shell command with --json
+    let out = command(h)
+        .current_dir(&proj)
+        .args(["explain", "git push --force", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["schema_version"], 1);
+    assert_eq!(v["action"]["type"], "shell");
+    assert_eq!(v["your_rules"], "ask");
+    assert_eq!(v["effects"][0]["kind"], "force_push");
+
+    // --read on a secret file
+    let out = command(h)
+        .current_dir(&proj)
+        .args(["explain", "--read", ".env", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["action"]["type"], "read");
+    assert_eq!(v["your_rules"], "ask");
+    assert_eq!(v["effects"][0]["kind"], "read_secret");
+
+    // --write on a guard file
+    let out = command(h)
+        .current_dir(&proj)
+        .args(["explain", "--write", ".claude/settings.json", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["action"]["type"], "write");
+    assert_eq!(v["effects"][0]["kind"], "guard_tamper");
+
+    // --delete on a critical path
+    let out = command(h)
+        .current_dir(&proj)
+        .args(["explain", "--delete", "/etc", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success());
+    let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(v["action"]["type"], "delete");
+    assert_eq!(v["your_rules"], "block");
+    assert_eq!(v["effects"][0]["kind"], "delete_critical");
+}
