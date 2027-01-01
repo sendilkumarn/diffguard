@@ -2,13 +2,14 @@
 
 use std::io::{self, Read, Write};
 use std::panic;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use diffguard::adapters::{agy, claude_code, codex, cursor, gemini};
-use diffguard::{Decision, Verdict, decide};
+use diffguard::{Action, Decision, Verdict, decide};
 use serde_json::Value;
 
-use super::{AgentTarget, Result, home, live_context, load_rules, log, word};
+use super::{AgentTarget, Result, find_project_root, home, live_context, load_rules, log, word};
 
 /// Claude Code and Codex treat exit code 2 as "block"; most others let the action run.
 const BLOCK: u8 = 2;
@@ -80,7 +81,8 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
             else {
                 return Ok(());
             };
-            let project = std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_else(|_| input.cwd.clone());
+            let project = std::env::var("CLAUDE_PROJECT_DIR")
+                .unwrap_or_else(|_| find_project_root(&input.cwd));
             (vec![action], input.cwd, project, input.session_id)
         }
         AgentTarget::Codex => {
@@ -90,7 +92,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
             if actions.is_empty() {
                 return Ok(());
             }
-            let project = input.cwd.clone();
+            let project = find_project_root(&input.cwd);
             (actions, input.cwd, project, input.session_id)
         }
         AgentTarget::Agy => {
@@ -115,7 +117,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
             let Some(action) = gemini::action_from_tool(&input.tool_name, &input.tool_input) else {
                 return Ok(());
             };
-            let project = input.cwd.clone();
+            let project = find_project_root(&input.cwd);
             (vec![action], input.cwd, project, input.session_id)
         }
         AgentTarget::Cursor => {
@@ -139,7 +141,8 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
     let home = home()?;
     let rules = load_rules(&home, Some(&project))?;
     let ctx = live_context(&cwd, &project, &home);
-    let decision = decide_all(&actions, &ctx, &rules);
+    let expanded = expand_symlinks(&actions, &cwd);
+    let decision = decide_all(&expanded, &ctx, &rules);
     let reason_text = reason(&decision);
 
     let reply = match resolved {
@@ -164,11 +167,40 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
     Ok(())
 }
 
-fn decide_all(
-    actions: &[diffguard::Action],
-    ctx: &diffguard::Context,
-    rules: &diffguard::Rules,
-) -> Decision {
+/// For live file actions, also evaluate the canonicalized symlink target when
+/// it resolves to a different path on disk (e.g. a project file linked to `/etc/passwd`).
+fn expand_symlinks(actions: &[Action], cwd: &str) -> Vec<Action> {
+    let mut out = Vec::with_capacity(actions.len());
+    for action in actions {
+        out.push(action.clone());
+        let resolved = match action {
+            Action::WriteFile { path, content } => resolve_on_disk(path, cwd)
+                .map(|p| Action::WriteFile { path: p, content: content.clone() }),
+            Action::ReadFile { path } => {
+                resolve_on_disk(path, cwd).map(|p| Action::ReadFile { path: p })
+            }
+            Action::DeleteFile { path, recursive } => resolve_on_disk(path, cwd)
+                .map(|p| Action::DeleteFile { path: p, recursive: *recursive }),
+            _ => None,
+        };
+        if let Some(extra) = resolved
+            && &extra != action
+        {
+            out.push(extra);
+        }
+    }
+    out
+}
+
+fn resolve_on_disk(path: &str, cwd: &str) -> Option<String> {
+    let raw = Path::new(path);
+    let abs: PathBuf = if raw.is_absolute() { raw.to_path_buf() } else { Path::new(cwd).join(raw) };
+    let canonical = std::fs::canonicalize(&abs).ok()?;
+    let canonical_str = canonical.to_string_lossy().into_owned();
+    (canonical_str != abs.to_string_lossy()).then_some(canonical_str)
+}
+
+fn decide_all(actions: &[Action], ctx: &diffguard::Context, rules: &diffguard::Rules) -> Decision {
     let mut verdict = Verdict::Silent;
     let mut reasons = Vec::new();
     for action in actions {

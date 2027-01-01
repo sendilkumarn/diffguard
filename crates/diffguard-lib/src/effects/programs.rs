@@ -142,7 +142,7 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
             sh.add(Kind::RemoteCode, "downloaded code run directly");
         }
         "read" | "mapfile" | "readarray" => args.iter().for_each(|a| sh.forget(a)),
-        "diffguard" if matches!(args.first(), Some(&"init" | &"uninstall")) => {
+        "diffguard" if matches!(args.first(), Some(&"init" | &"uninstall" | &"allow")) => {
             sh.add(Kind::GuardTamper, format!("diffguard {}", args[0]));
         }
         "source" | "." if !args.is_empty() => sh.run_script(args[0]),
@@ -1334,5 +1334,13 @@ mod tests {
         assert!(kinds("drizzle-kit push --force").contains(&Kind::DatabaseDestroy));
         assert!(kinds("alembic downgrade base").contains(&Kind::DatabaseDestroy));
         assert!(kinds("diesel database reset").contains(&Kind::DatabaseDestroy));
+
+        // guard-tamper protection: diffguard allow, .gemini/.agents, cp/mv into guard dirs
+        assert!(kinds("diffguard allow --trust cargo").contains(&Kind::GuardTamper));
+        assert!(kinds("cp evil.json ~/.claude/").contains(&Kind::GuardTamper));
+        assert!(kinds("mv evil.json ~/.gemini/").contains(&Kind::GuardTamper));
+        assert!(kinds("mv evil.json .agents/").contains(&Kind::GuardTamper));
+        assert!(kinds("rm -rf .gemini").contains(&Kind::GuardTamper));
+        assert!(kinds("rm -rf .agents").contains(&Kind::GuardTamper));
     }
 }

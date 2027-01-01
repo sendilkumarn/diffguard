@@ -219,7 +219,7 @@ pub(crate) fn holds_credentials(path: &str) -> bool {
 }
 
 pub(crate) fn write_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {
-    if is_guard_file(path, cwd, ctx) {
+    if is_guard_file(path, cwd, ctx) || is_guard_dir(path, cwd, ctx) {
         return Some(at(Kind::GuardTamper, path, cwd, ctx));
     }
     if let Some(device) = path.strip_prefix("/dev/") {
@@ -257,6 +257,8 @@ fn is_guard_dir(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
         p.ends_with("/.claude")
             || p.ends_with("/.codex")
             || p.ends_with("/.cursor")
+            || p.ends_with("/.agents")
+            || p.ends_with("/.gemini")
             || p.ends_with("/.gemini/config")
             || p.ends_with("/.config/diffguard")
     })
@@ -289,6 +291,7 @@ fn is_guard_file(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
 /// `/etc/hosts` and `/etc/resolv.conf` are deliberately absent: adding a line
 /// to either is ordinary work, and a rule that asked about it would be noise.
 fn is_system_file(path: &str) -> bool {
+    let path = path.strip_prefix("/private").unwrap_or(path);
     const FILES: &[&str] = &[
         "/etc/passwd",
         "/etc/shadow",

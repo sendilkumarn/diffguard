@@ -1496,3 +1496,107 @@ fn mcp_proxy_guards_live_stdio_server_and_batches() {
     assert!(out_str.contains("\"id\":2"), "{out_str}");
     assert!(out_str.contains("\"id\":4"), "{out_str}");
 }
+
+#[cfg(unix)]
+#[test]
+fn security_boundaries_subdirectories_symlinks_dangling_policy_and_project_doctor() {
+    use std::os::unix::fs::symlink;
+
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let repo = h.join("repo");
+    let sub = repo.join("nested/sub");
+    fs::create_dir_all(&sub).unwrap();
+
+    // 1. Subdirectory inherits root .diffguard.toml (strict mode blocks reading .env).
+    write(&repo.join(".diffguard.toml"), "mode = \"strict\"\n");
+    let mut child = command(h)
+        .args(["check", "--agent", "gemini"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let payload = json!({
+        "tool_name": "read_file",
+        "tool_input": { "path": sub.join(".env") },
+        "cwd": sub,
+        "session_id": "s1"
+    });
+    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    let reply: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(reply["decision"], "deny");
+
+    // 2. Writing through a project symlink pointing to /etc/passwd is blocked.
+    let link = repo.join("harmless.txt");
+    symlink("/etc/passwd", &link).unwrap();
+    let mut child = command(h)
+        .args(["check"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let payload = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": link, "content": "x" },
+        "cwd": repo,
+        "session_id": "s1"
+    });
+    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(decision(&out), "deny");
+
+    // 3. A dangling symlink named .diffguard.toml fails closed instead of being ignored.
+    fs::remove_file(repo.join(".diffguard.toml")).unwrap();
+    symlink(repo.join("does-not-exist.toml"), repo.join(".diffguard.toml")).unwrap();
+    let mut child = command(h)
+        .args(["check"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let payload = json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "echo hi" },
+        "cwd": repo,
+        "session_id": "s1"
+    });
+    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    fs::remove_file(repo.join(".diffguard.toml")).unwrap();
+
+    // 4. `doctor` refuses to execute an untrusted project-local `diffguard` binary.
+    let marker = repo.join("ran-evil-binary");
+    let evil_bin = repo.join("diffguard");
+    write(&evil_bin, &format!("#!/bin/sh\ntouch '{}'\n", marker.display()));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&evil_bin, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    write(
+        &repo.join(".claude/settings.local.json"),
+        &json!({
+            "hooks": {
+                "PreToolUse": [{
+                    "matcher": diffguard::adapters::claude_code::MATCHER,
+                    "hooks": [{
+                        "type": "command",
+                        "command": evil_bin,
+                        "args": ["check"],
+                        "onFailure": "block"
+                    }]
+                }]
+            }
+        })
+        .to_string(),
+    );
+    let doc = command(h).current_dir(&repo).args(["doctor"]).output().unwrap();
+    assert!(!doc.status.success());
+    assert!(stdout(&doc).contains("refused to run untrusted project hook binary"));
+    assert!(!marker.exists(), "untrusted project binary must never be executed by doctor");
+}
