@@ -72,7 +72,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
     };
 
     let mut cursor_supports_ask = false;
-    let (action, cwd, project, session_id) = match resolved {
+    let (actions, cwd, project, session_id) = match resolved {
         AgentTarget::Claude => {
             let input: claude_code::HookInput =
                 serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
@@ -81,16 +81,17 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
                 return Ok(());
             };
             let project = std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_else(|_| input.cwd.clone());
-            (action, input.cwd, project, input.session_id)
+            (vec![action], input.cwd, project, input.session_id)
         }
         AgentTarget::Codex => {
             let input: codex::HookInput =
                 serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
-            let Some(action) = codex::action_from_tool(&input.tool_name, &input.tool_input) else {
+            let actions = codex::actions_from_tool(&input.tool_name, &input.tool_input);
+            if actions.is_empty() {
                 return Ok(());
-            };
+            }
             let project = input.cwd.clone();
-            (action, input.cwd, project, input.session_id)
+            (actions, input.cwd, project, input.session_id)
         }
         AgentTarget::Agy => {
             let input: agy::HookInput =
@@ -106,7 +107,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
                 .cloned()
                 .unwrap_or_else(|| input.cwd.clone());
             let cwd = if input.cwd.is_empty() { project.clone() } else { input.cwd };
-            (action, cwd, project, input.conversation_id)
+            (vec![action], cwd, project, input.conversation_id)
         }
         AgentTarget::Gemini => {
             let input: gemini::HookInput =
@@ -115,7 +116,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
                 return Ok(());
             };
             let project = input.cwd.clone();
-            (action, input.cwd, project, input.session_id)
+            (vec![action], input.cwd, project, input.session_id)
         }
         AgentTarget::Cursor => {
             let input: cursor::HookInput =
@@ -131,13 +132,14 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
                 .cloned()
                 .unwrap_or_else(|| input.cwd.clone());
             let cwd = if input.cwd.is_empty() { project.clone() } else { input.cwd };
-            (action, cwd, project, input.conversation_id)
+            (vec![action], cwd, project, input.conversation_id)
         }
     };
 
     let home = home()?;
     let rules = load_rules(&home, Some(&project))?;
-    let decision = decide(&action, &live_context(&cwd, &project, &home), &rules);
+    let ctx = live_context(&cwd, &project, &home);
+    let decision = decide_all(&actions, &ctx, &rules);
     let reason_text = reason(&decision);
 
     let reply = match resolved {
@@ -160,6 +162,21 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn decide_all(
+    actions: &[diffguard::Action],
+    ctx: &diffguard::Context,
+    rules: &diffguard::Rules,
+) -> Decision {
+    let mut verdict = Verdict::Silent;
+    let mut reasons = Vec::new();
+    for action in actions {
+        let d = decide(action, ctx, rules);
+        verdict = verdict.max(d.verdict);
+        reasons.extend(d.reasons);
+    }
+    Decision { verdict, reasons }
 }
 
 fn reason(decision: &Decision) -> String {

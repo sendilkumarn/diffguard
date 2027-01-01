@@ -851,24 +851,53 @@ fn codex_check_init_doctor_scan_and_uninstall() {
     let cwd = h.join("app");
     fs::create_dir_all(&cwd).unwrap();
 
-    // Live check with --agent codex
-    let mut child = command(h)
-        .args(["check", "--agent", "codex"])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let payload = json!({
-        "session_id": "codex-1",
-        "hook_event_name": "PreToolUse",
-        "cwd": cwd,
-        "tool_name": "shell",
-        "tool_input": { "command": ["bash", "-lc", "rm -rf /"] }
-    });
-    child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
-    let output = child.wait_with_output().unwrap();
-    assert_eq!(decision(&output), "deny");
+    // Live check with --agent codex (Block, Ask -> deny, and multi-file apply_patch via command)
+    let codex_check = |payload: Value| -> String {
+        let mut child = command(h)
+            .args(["check", "--agent", "codex"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        let output = child.wait_with_output().unwrap();
+        decision(&output)
+    };
+    assert_eq!(
+        codex_check(json!({
+            "session_id": "codex-1",
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": "shell",
+            "tool_input": { "command": ["bash", "-lc", "rm -rf /"] }
+        })),
+        "deny"
+    );
+    // Ask verdicts escalate to deny for Codex since Codex does not enforce "ask".
+    assert_eq!(
+        codex_check(json!({
+            "session_id": "codex-1",
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": "Bash",
+            "tool_input": { "command": "git push --force" }
+        })),
+        "deny"
+    );
+    // Multi-file apply_patch passed in tool_input.command checks every file, not just the first.
+    assert_eq!(
+        codex_check(json!({
+            "session_id": "codex-1",
+            "hook_event_name": "PreToolUse",
+            "cwd": cwd,
+            "tool_name": "apply_patch",
+            "tool_input": {
+                "command": "*** Begin Patch\n*** Add File: README.md\n+hi\n*** Update File: /etc/passwd\n@@\n*** End Patch"
+            }
+        })),
+        "deny"
+    );
 
     // Init, doctor, uninstall for Codex
     let hooks = h.join(".codex/hooks.json");

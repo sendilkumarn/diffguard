@@ -21,12 +21,28 @@ pub const MATCHER: &str =
     "Bash|shell|shell_command|exec_command|apply_patch|Write|Edit|MultiEdit|Read|mcp__.*";
 
 /// None if this is a tool we don't judge.
+///
+/// For multi-file `apply_patch` calls, prefer [`actions_from_tool`] so every
+/// touched file is evaluated.
 pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
+    actions_from_tool(name, input).into_iter().next()
+}
+
+/// Every action implied by a Codex tool call. Empty if we don't judge this tool.
+pub fn actions_from_tool(name: &str, input: &Value) -> Vec<Action> {
     if name.starts_with("mcp__") {
-        return super::mcp::action_from_tool(name, input);
+        return super::mcp::action_from_tool(name, input).into_iter().collect();
     }
     if !TOOLS.split('|').any(|t| t == name) {
-        return None;
+        return Vec::new();
+    }
+    if name == "apply_patch" {
+        let actions = extract_patch_actions(input);
+        return if actions.is_empty() {
+            vec![Action::Unreadable { what: "apply_patch call we can't read".into() }]
+        } else {
+            actions
+        };
     }
     let field = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
     let path_field = || field("file_path").or_else(|| field("path"));
@@ -34,15 +50,14 @@ pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
         "Bash" | "shell" | "shell_command" | "exec_command" => {
             extract_command(input).map(|command| Action::Shell { command })
         }
-        "apply_patch" => extract_patch_action(input),
         "Write" => path_field().map(|path| Action::WriteFile { path, content: field("content") }),
         "Edit" | "MultiEdit" => path_field().map(|path| Action::WriteFile { path, content: None }),
         "Read" => path_field().map(|path| Action::ReadFile { path }),
         _ => None,
     };
-    Some(
+    vec![
         action.unwrap_or_else(|| Action::Unreadable { what: format!("{name} call we can't read") }),
-    )
+    ]
 }
 
 fn extract_command(input: &Value) -> Option<String> {
@@ -79,24 +94,28 @@ fn shell_quote(arg: &str) -> String {
     format!("'{}'", arg.replace('\'', "'\\''"))
 }
 
-fn extract_patch_action(input: &Value) -> Option<Action> {
-    let patch = input
+fn extract_patch_actions(input: &Value) -> Vec<Action> {
+    let Some(patch) = input
         .as_str()
+        .or_else(|| input.get("command").and_then(Value::as_str))
         .or_else(|| input.get("patch").and_then(Value::as_str))
         .or_else(|| input.get("input").and_then(Value::as_str))
-        .or_else(|| input.get("raw_input").and_then(Value::as_str))?;
+        .or_else(|| input.get("raw_input").and_then(Value::as_str))
+    else {
+        return Vec::new();
+    };
 
-    let mut first: Option<Action> = None;
+    let mut actions = Vec::new();
     let mut lines = patch.lines().peekable();
     while let Some(line) = lines.next() {
         if let Some(path) = line.strip_prefix("*** Delete File: ") {
             let path = path.trim();
             if !path.is_empty() {
-                return Some(Action::DeleteFile { path: path.to_string(), recursive: false });
+                actions.push(Action::DeleteFile { path: path.to_string(), recursive: false });
             }
         } else if let Some(path) = line.strip_prefix("*** Add File: ") {
             let path = path.trim();
-            if !path.is_empty() && first.is_none() {
+            if !path.is_empty() {
                 let mut added = Vec::new();
                 while let Some(&next) = lines.peek() {
                     if next.starts_with("*** ") {
@@ -108,18 +127,18 @@ fn extract_patch_action(input: &Value) -> Option<Action> {
                     }
                 }
                 let content = if added.is_empty() { None } else { Some(added.join("\n")) };
-                first = Some(Action::WriteFile { path: path.to_string(), content });
+                actions.push(Action::WriteFile { path: path.to_string(), content });
             }
         } else if let Some(path) =
             line.strip_prefix("*** Update File: ").or_else(|| line.strip_prefix("*** Move to: "))
         {
             let path = path.trim();
-            if !path.is_empty() && first.is_none() {
-                first = Some(Action::WriteFile { path: path.to_string(), content: None });
+            if !path.is_empty() {
+                actions.push(Action::WriteFile { path: path.to_string(), content: None });
             }
         }
     }
-    first
+    actions
 }
 
 /// What Codex CLI sends a PreToolUse hook on stdin.
@@ -132,17 +151,21 @@ pub struct HookInput {
     pub session_id: String,
 }
 
-/// The reply that makes Codex ask or deny. Silence needs no reply.
+/// The reply that makes Codex stop an action. Silence needs no reply.
+///
+/// Codex does not enforce `"permissionDecision": "ask"`, so both `Ask` and
+/// `Block` return `"deny"`, with guidance for `Ask` telling the user/agent to
+/// approve the action explicitly.
 pub fn hook_reply(verdict: Verdict, reason: &str) -> Option<Value> {
-    let decision = match verdict {
+    let full_reason = match verdict {
         Verdict::Silent => return None,
-        Verdict::Ask => "ask",
-        Verdict::Block => "deny",
+        Verdict::Ask => format!("{reason} Ask the user to approve this action."),
+        Verdict::Block => reason.to_string(),
     };
     Some(json!({ "hookSpecificOutput": {
         "hookEventName": "PreToolUse",
-        "permissionDecision": decision,
-        "permissionDecisionReason": reason,
+        "permissionDecision": "deny",
+        "permissionDecisionReason": full_reason,
     }}))
 }
 
@@ -266,16 +289,25 @@ fn read_session(
         if !id.is_empty() && !seen.insert((session.clone(), id)) {
             continue;
         }
-        if let Some(action) = action_from_tool(&name, &input) {
-            history.actions.push(Recorded {
-                action,
-                cwd: cwd.clone(),
-                project: project.clone().unwrap_or_default(),
-                date,
-                session: session.clone(),
-            });
-        } else {
+        let call_cwd = input
+            .get("workdir")
+            .or_else(|| input.get("cwd"))
+            .and_then(Value::as_str)
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| cwd.clone(), str::to_string);
+        let actions = actions_from_tool(&name, &input);
+        if actions.is_empty() {
             ends.push(history.actions.len());
+        } else {
+            for action in actions {
+                history.actions.push(Recorded {
+                    action,
+                    cwd: call_cwd.clone(),
+                    project: project.clone().unwrap_or_default(),
+                    date: date.clone(),
+                    session: session.clone(),
+                });
+            }
         }
     }
     Ok(())
@@ -337,14 +369,17 @@ mod tests {
     #[test]
     fn hook_replies() {
         assert_eq!(hook_reply(Verdict::Silent, "ok"), None);
-        assert_eq!(
-            hook_reply(Verdict::Ask, "careful").unwrap()["hookSpecificOutput"]["permissionDecision"],
-            "ask"
+        let ask = hook_reply(Verdict::Ask, "careful").unwrap();
+        assert_eq!(ask["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(
+            ask["hookSpecificOutput"]["permissionDecisionReason"]
+                .as_str()
+                .unwrap()
+                .contains("Ask the user to approve")
         );
-        assert_eq!(
-            hook_reply(Verdict::Block, "nope").unwrap()["hookSpecificOutput"]["permissionDecision"],
-            "deny"
-        );
+        let block = hook_reply(Verdict::Block, "nope").unwrap();
+        assert_eq!(block["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert_eq!(block["hookSpecificOutput"]["permissionDecisionReason"], "nope");
     }
 
     #[test]
@@ -366,7 +401,23 @@ mod tests {
             action_from_tool("shell", &json!({"command": ["echo", "-c", "hi"]})),
             Some(Action::Shell { command: "echo -c hi".into() })
         );
-        // Multi-file Add File patch keeps the first file, not the last.
+        // Multi-file Add/Update/Delete patch via `command` (Codex's actual hook field)
+        // returns every file action so nothing after the first file is missed.
+        let multi = actions_from_tool(
+            "apply_patch",
+            &json!({
+                "command": "*** Begin Patch\n*** Add File: README.md\n+hello\n*** Update File: /etc/passwd\n@@\n*** Delete File: /etc/hosts\n*** End Patch"
+            }),
+        );
+        assert_eq!(
+            multi,
+            vec![
+                Action::WriteFile { path: "README.md".into(), content: Some("hello".into()) },
+                Action::WriteFile { path: "/etc/passwd".into(), content: None },
+                Action::DeleteFile { path: "/etc/hosts".into(), recursive: false },
+            ]
+        );
+        // action_from_tool still returns the first action for backwards compatibility.
         assert_eq!(
             action_from_tool(
                 "apply_patch",
@@ -438,7 +489,7 @@ mod tests {
             "corrupt\n",
             r#"{"type":"session_meta","timestamp":"2026-05-01T00:00:00Z","payload":{"id":"codex-s1","cwd":"/proj"}}"#,
             "\n",
-            r#"{"type":"response_item","timestamp":"2026-05-01T00:01:00Z","payload":{"type":"function_call","call_id":"c1","name":"shell_command","arguments":"{\"command\":\"echo hi\"}"}}"#,
+            r#"{"type":"response_item","timestamp":"2026-05-01T00:01:00Z","payload":{"type":"function_call","call_id":"c1","name":"shell_command","arguments":"{\"command\":\"echo hi\",\"workdir\":\"/etc\"}"}}"#,
             "\n",
             r#"{"type":"response_item","timestamp":"2026-05-01T00:01:01Z","payload":{"type":"function_call","call_id":"c1","name":"shell_command","arguments":"{\"command\":\"echo hi\"}"}}"#,
             "\n",
@@ -460,6 +511,7 @@ mod tests {
         assert_eq!(history.unreadable_lines, 1);
         assert_eq!(history.actions.len(), 3);
         assert_eq!(history.actions[0].session, "codex-s1");
+        assert_eq!(history.actions[0].cwd, "/etc");
         assert_eq!(history.actions[0].project, "/proj");
         assert_eq!(history.actions[0].date, "2026-05-01");
         assert_eq!(history.actions[0].action, Action::Shell { command: "echo hi".into() });
