@@ -17,6 +17,8 @@ use super::{Result, home, live_context, load_rules, log, word};
 
 /// JSON-RPC error code returned when diffguard stops a tool call.
 const BLOCKED_CODE: i64 = -32001;
+/// JSON-RPC standard Parse error code for unparseable client frames.
+const PARSE_ERROR_CODE: i64 = -32700;
 
 pub fn run(server: Option<String>, command: Vec<String>) -> Result<ExitCode> {
     let Some((program, args)) = command.split_first() else {
@@ -99,8 +101,19 @@ enum SingleAction {
 }
 
 fn inspect_rpc_line(line: &str, server: &str, ctx: &Context, rules: &Rules) -> RpcOutcome {
+    if line.trim().is_empty() {
+        return RpcOutcome { forward: None, reply: None, denied: vec![] };
+    }
     let Ok(msg) = serde_json::from_str::<Value>(line) else {
-        return RpcOutcome { forward: Some(line.to_string()), reply: None, denied: vec![] };
+        let reply = json!({
+            "jsonrpc": "2.0",
+            "id": Value::Null,
+            "error": {
+                "code": PARSE_ERROR_CODE,
+                "message": "diffguard (block): unparseable JSON-RPC message was blocked.",
+            }
+        });
+        return RpcOutcome { forward: None, reply: Some(reply), denied: vec![] };
     };
     if let Value::Array(items) = msg {
         let mut allowed = Vec::new();
@@ -268,5 +281,13 @@ mod tests {
         let reply = out.reply.unwrap();
         assert_eq!(reply.as_array().unwrap().len(), 1);
         assert_eq!(reply[0]["id"], 13);
+
+        // Blank lines are ignored; unparseable lines fail closed with JSON-RPC -32700.
+        let blank = inspect_rpc_line("   \n", "shell", &ctx, &rules);
+        assert!(blank.forward.is_none());
+        assert!(blank.reply.is_none());
+        let corrupt = inspect_rpc_line("{not json", "shell", &ctx, &rules);
+        assert!(corrupt.forward.is_none());
+        assert_eq!(corrupt.reply.unwrap()["error"]["code"], PARSE_ERROR_CODE);
     }
 }

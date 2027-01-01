@@ -1447,20 +1447,23 @@ fn mcp_proxy_guards_live_stdio_server_and_batches() {
         r#"{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}"#,
         r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"rm -rf /"}}}"#,
         r#"[{"jsonrpc":"2.0","id":3,"method":"tools/list","params":{}},{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"run_command","arguments":{"command":"rm -rf /"}}}]"#,
+        r#"not-valid-json-frame"#,
     ];
     child.stdin.take().unwrap().write_all(format!("{}\n", requests.join("\n")).as_bytes()).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 
-    // The mock server must never see the dangerous `rm -rf /` calls (neither single nor batched).
+    // The mock server must never see the dangerous `rm -rf /` calls or unparseable frames.
     let seen = fs::read_to_string(&seen_file).unwrap();
     assert!(seen.contains("\"id\":1"), "{seen}");
     assert!(seen.contains("\"id\":3"), "{seen}");
     assert!(!seen.contains("rm -rf /"), "dangerous call reached server: {seen}");
+    assert!(!seen.contains("not-valid-json-frame"), "unparseable frame reached server: {seen}");
 
-    // Stdout contains the blocked JSON-RPC error responses for ids 2 and 4.
+    // Stdout contains the blocked JSON-RPC error responses for ids 2 and 4 and -32700 for parse error.
     let out_str = stdout(&out);
     assert!(out_str.contains("-32001"), "{out_str}");
+    assert!(out_str.contains("-32700"), "{out_str}");
     assert!(out_str.contains("\"id\":2"), "{out_str}");
     assert!(out_str.contains("\"id\":4"), "{out_str}");
 }
