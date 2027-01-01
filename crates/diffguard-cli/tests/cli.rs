@@ -1717,5 +1717,7 @@ fn security_boundaries_subdirectories_symlinks_dangling_policy_and_project_docto
 
     // 7. `diffguard allow` rejects empty values.
     assert!(!run(h, &["allow", "--trust", ""]).status.success());
+    assert!(!run(h, &["allow", "--rule", "", "--path", "/srv/**"]).status.success());
     assert!(!run(h, &["allow", "--rule", "delete_outside", "--path", ""]).status.success());
+    assert!(!run(h, &["allow", "--rule", "force_push", "--command", ""]).status.success());
 }

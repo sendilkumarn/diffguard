@@ -1133,12 +1133,17 @@ mod tests {
                 && e.detail.contains("Taskfile.yml target destroy"))
         );
 
-        // Oversized script preserves an Opaque warning instead of dropping it.
-        let huge = "echo a\n".repeat(MAX_CODE / 6 + 10);
-        let reader_huge = |p: &str| (p == "/home/u/app/big.sh").then(|| huge.clone());
+        // Oversized script (> MAX_CODE) preserves an Opaque warning; exact MAX_CODE is still inspected.
+        let exact = " ".repeat(MAX_CODE);
+        let huge = " ".repeat(MAX_CODE + 1);
+        let reader_huge = |p: &str| match p {
+            "/home/u/app/exact.sh" => Some(exact.clone()),
+            "/home/u/app/big.sh" => Some(huge.clone()),
+            _ => None,
+        };
         let mut ctx_huge = Context::new("/home/u/app", "/home/u/app", "/home/u");
         ctx_huge.read_script = &reader_huge;
-        let big_res = analyze("./big.sh", &ctx_huge);
-        assert!(big_res.effects.iter().any(|e| e.kind == Kind::Opaque));
+        assert!(!analyze("./exact.sh", &ctx_huge).effects.iter().any(|e| e.kind == Kind::Opaque));
+        assert!(analyze("./big.sh", &ctx_huge).effects.iter().any(|e| e.kind == Kind::Opaque));
     }
 }

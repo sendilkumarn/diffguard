@@ -331,23 +331,18 @@ fn ps_operands<'a>(args: &[&'a str], valued_flags: &[&str]) -> Vec<&'a str> {
             i += 2;
             continue;
         }
+        if valued_flags.contains(&lower.as_str()) {
+            i += 2;
+            continue;
+        }
         if let Some((k, v)) = lower.split_once(':')
             && matches!(k, "-path" | "-literalpath" | "-destination" | "-filepath")
             && !v.is_empty()
         {
             out.push(&args[i][k.len() + 1..]);
-            i += 1;
-            continue;
+        } else if !args[i].starts_with('-') {
+            out.push(args[i]);
         }
-        if valued_flags.contains(&lower.as_str()) {
-            i += 2;
-            continue;
-        }
-        if args[i].starts_with('-') {
-            i += 1;
-            continue;
-        }
-        out.push(args[i]);
         i += 1;
     }
     out
@@ -580,6 +575,7 @@ mod tests {
         assert!(ps_kinds("Get-Content $home\\.env").contains(&Kind::ReadSecret));
         assert!(ps_kinds("pwsh -en ZWNobyBoaQ==").contains(&Kind::Opaque));
         assert!(ps_kinds("pwsh -e ZWNobyBoaQ==").contains(&Kind::Opaque));
+        assert!(!ps_kinds("pwsh -NoProfile").contains(&Kind::Opaque));
         assert!(!is_encoded_flag("-executionpolicy"));
     }
 }
