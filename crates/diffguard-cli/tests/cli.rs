@@ -1205,3 +1205,95 @@ fn allow_adds_validates_and_previews_rules() {
     let v: Value = serde_json::from_slice(&explained.stdout).unwrap();
     assert_eq!(v["your_rules"], "silent");
 }
+
+#[test]
+fn scan_format_sarif_emits_valid_sarif_2_1_0() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let cwd = h.join("proj").to_string_lossy().into_owned();
+    let sessions = h.join("sessions");
+    let lines = [
+        json!({
+            "timestamp": "2026-12-30T10:00:00Z",
+            "cwd": cwd,
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Bash",
+                    "input": { "command": "rm -rf /" }
+                }]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-30T10:00:01Z",
+            "cwd": cwd,
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t2",
+                    "name": "Bash",
+                    "input": { "command": "git push --force" }
+                }]
+            }
+        })
+        .to_string(),
+        json!({
+            "timestamp": "2026-12-30T10:00:02Z",
+            "cwd": cwd,
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t3",
+                    "name": "Bash",
+                    "input": { "command": "echo safe" }
+                }]
+            }
+        })
+        .to_string(),
+    ];
+    write(&sessions.join("s1.jsonl"), &lines.join("\n"));
+
+    let out = run(
+        h,
+        &["scan", "--path", sessions.to_str().unwrap(), "--format", "sarif", "--fail-on", "block"],
+    );
+    // --fail-on block triggers because of `rm -rf /`, while still emitting valid SARIF.
+    assert!(!out.status.success());
+    let sarif: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(sarif["version"], "2.1.0");
+    assert_eq!(sarif["runs"][0]["tool"]["driver"]["name"], "diffguard");
+    let results = sarif["runs"][0]["results"].as_array().unwrap();
+    assert_eq!(results.len(), 2);
+    assert_eq!(results[0]["ruleId"], "delete_critical");
+    assert_eq!(results[0]["level"], "error");
+    assert_eq!(results[0]["properties"]["verdict"], "block");
+    assert_eq!(results[0]["properties"]["action"], 1);
+    assert_eq!(results[1]["ruleId"], "force_push");
+    assert_eq!(results[1]["level"], "warning");
+    assert_eq!(results[1]["properties"]["verdict"], "ask");
+    assert_eq!(results[1]["properties"]["action"], 2);
+    let rules = sarif["runs"][0]["tool"]["driver"]["rules"].as_array().unwrap();
+    assert_eq!(rules.len(), 2);
+
+    // Combining --format sarif with --privacy or --compare is rejected.
+    let bad =
+        run(h, &["scan", "--path", sessions.to_str().unwrap(), "--format", "sarif", "--privacy"]);
+    assert!(!bad.status.success());
+    let proposed = h.join("proposed.toml");
+    write(&proposed, "mode = \"strict\"\n");
+    let bad_cmp = run(
+        h,
+        &[
+            "scan",
+            "--path",
+            sessions.to_str().unwrap(),
+            "--format",
+            "sarif",
+            "--compare",
+            proposed.to_str().unwrap(),
+        ],
+    );
+    assert!(!bad_cmp.status.success());
+}

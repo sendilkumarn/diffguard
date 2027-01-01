@@ -6,7 +6,7 @@ use diffguard::adapters::{History, Recorded, agy, claude_code, codex, cursor, ge
 use diffguard::effects::{AnalysisReport, Finding, analyze_findings};
 use diffguard::{Action, Context, Kind, Mode, Rules, Verdict};
 
-use super::{AgentScope, AgentTarget, FailOn, Result, home, load_rules, word};
+use super::{AgentScope, AgentTarget, FailOn, Result, ScanFormat, home, load_rules, word};
 use serde_json::{Value, json};
 
 /// What earlier actions in a session tell us about later ones.
@@ -23,12 +23,17 @@ pub struct ScanOptions {
     pub examples: usize,
     pub compare: Option<PathBuf>,
     pub privacy: bool,
-    pub json: bool,
+    pub format: ScanFormat,
     pub fail_on: Option<FailOn>,
 }
 
 pub fn run(opts: ScanOptions) -> Result<bool> {
-    let ScanOptions { agent, mode, path, examples, compare, privacy, json, fail_on } = opts;
+    let ScanOptions { agent, mode, path, examples, compare, privacy, format, fail_on } = opts;
+    if format == ScanFormat::Sarif && (compare.is_some() || privacy) {
+        return Err("--format sarif cannot be combined with --compare or --privacy".into());
+    }
+    let json = format == ScanFormat::Json;
+    let sarif = format == ScanFormat::Sarif;
     let home = home()?;
     let (history, segments) = load_history(agent, path, &home)?;
 
@@ -38,7 +43,7 @@ pub fn run(opts: ScanOptions) -> Result<bool> {
         "schema_version": 1, "actions":total, "files":history.files,
         "unreadable_lines":history.unreadable_lines,"unreadable_files":history.unreadable_files
     });
-    if !json {
+    if format == ScanFormat::Text {
         writeln!(
             out,
             "Checked {total} actions in {} session files. Nothing was changed or sent.",
@@ -114,6 +119,10 @@ pub fn run(opts: ScanOptions) -> Result<bool> {
     }
     let found = findings(&judged, &rules);
     let passed = !exceeds_fail_on(&found, fail_on);
+    if sarif {
+        writeln!(out, "{}", build_sarif(&judged, &rules))?;
+        return Ok(passed);
+    }
     if json {
         summary["mode"] = json!(rules.mode().name());
         summary["findings"] = Value::Array(found.iter().map(|((verdict,kind),hits)| json!({
@@ -184,6 +193,91 @@ fn exceeds_fail_on(found: &Findings, fail_on: Option<FailOn>) -> bool {
         Some(FailOn::Block) => Verdict::Block,
     };
     found.keys().any(|(verdict, _)| verdict.0 >= min)
+}
+
+fn sarif_level(verdict: Verdict) -> &'static str {
+    match verdict {
+        Verdict::Block => "error",
+        Verdict::Ask => "warning",
+        Verdict::Silent => "note",
+    }
+}
+
+fn kind_id(kind: Kind) -> String {
+    serde_json::to_value(kind)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_string))
+        .unwrap_or_else(|| format!("{kind:?}"))
+}
+
+fn build_sarif(judged: &[(&Recorded, Vec<Finding>)], rules: &Rules) -> Value {
+    let mut rule_defs: BTreeMap<String, &'static str> = BTreeMap::new();
+    let mut results = Vec::new();
+
+    for (index, (recorded, effects)) in judged.iter().enumerate() {
+        let uri = if recorded.session.is_empty() {
+            "session".to_string()
+        } else {
+            recorded.session.replace('\\', "/")
+        };
+        for effect in effects {
+            let verdict = effect.verdict(rules);
+            if verdict == Verdict::Silent {
+                continue;
+            }
+            let rule_id = kind_id(effect.kind);
+            rule_defs.entry(rule_id.clone()).or_insert_with(|| effect.kind.describe());
+            let mut props = json!({
+                "verdict": word(verdict),
+                "action": index + 1,
+                "date": recorded.date,
+                "project": recorded.project,
+                "detail": effect.detail,
+            });
+            if let Some(target) = &effect.target {
+                props["target"] = json!(target);
+            }
+            results.push(json!({
+                "ruleId": rule_id,
+                "level": sarif_level(verdict),
+                "message": {
+                    "text": format!("{}: {}", effect.kind.describe(), effect.detail),
+                },
+                "locations": [{
+                    "physicalLocation": {
+                        "artifactLocation": { "uri": uri },
+                    }
+                }],
+                "properties": props,
+            }));
+        }
+    }
+
+    let sarif_rules: Vec<Value> = rule_defs
+        .into_iter()
+        .map(|(id, desc)| {
+            json!({
+                "id": id,
+                "shortDescription": { "text": desc },
+            })
+        })
+        .collect();
+
+    json!({
+        "$schema": "https://json.schemastore.org/sarif-2.1.0.json",
+        "version": "2.1.0",
+        "runs": [{
+            "tool": {
+                "driver": {
+                    "name": "diffguard",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "informationUri": "https://github.com/sendilkumarn/diffguard",
+                    "rules": sarif_rules,
+                }
+            },
+            "results": results,
+        }]
+    })
 }
 
 fn load_history(
@@ -525,6 +619,47 @@ mod tests {
         let err =
             load_history(AgentScope::All, None, empty_home.path().to_str().unwrap()).unwrap_err();
         assert!(err.to_string().contains("no session history found"));
+    }
+
+    #[test]
+    fn sarif_helpers_and_builder_cover_all_levels_and_locations() {
+        assert_eq!(sarif_level(Verdict::Block), "error");
+        assert_eq!(sarif_level(Verdict::Ask), "warning");
+        assert_eq!(sarif_level(Verdict::Silent), "note");
+        assert_eq!(kind_id(Kind::DeleteCritical), "delete_critical");
+
+        let r1 = rec(Action::Shell { command: "rm -rf /".into() }, "");
+        let r2 = rec(Action::Shell { command: "git push --force".into() }, r"dir\s2.jsonl");
+        let judged: Vec<(&Recorded, Vec<Finding>)> = vec![
+            (
+                &r1,
+                vec![
+                    Finding::from(Effect::at(Kind::DeleteCritical, "/", Some("/".into()))),
+                    Finding::from(Effect::new(Kind::OpensPort, "3000")),
+                ],
+            ),
+            (&r2, vec![Finding::from(Effect::new(Kind::ForcePush, "git push --force"))]),
+        ];
+        let sarif = build_sarif(&judged, &Rules::default());
+        assert_eq!(sarif["version"], "2.1.0");
+        let results = sarif["runs"][0]["results"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["ruleId"], "delete_critical");
+        assert_eq!(results[0]["level"], "error");
+        assert_eq!(
+            results[0]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "session"
+        );
+        assert_eq!(results[0]["properties"]["action"], 1);
+        assert_eq!(results[0]["properties"]["target"], "/");
+        assert_eq!(results[1]["ruleId"], "force_push");
+        assert_eq!(results[1]["level"], "warning");
+        assert_eq!(
+            results[1]["locations"][0]["physicalLocation"]["artifactLocation"]["uri"],
+            "dir/s2.jsonl"
+        );
+        assert_eq!(results[1]["properties"]["action"], 2);
+        assert!(results[1]["properties"].get("target").is_none());
     }
 
     #[test]

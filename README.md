@@ -149,7 +149,7 @@ Releases provide binaries for Linux (`x86_64`, `aarch64`, plus `.deb` and `.rpm`
 
 | Command | What it does |
 |---|---|
-| `diffguard scan` | Finds risky actions in past sessions |
+| `diffguard scan` | Finds risky actions in past sessions (supports `--json`, `--format sarif`, `--fail-on`) |
 | `diffguard ports` | Shows open ports an agent is responsible for |
 | `diffguard explain '<command>'` | Shows what a command or `--read`/`--write`/`--delete` file action would do (supports `--json`) |
 | `diffguard init` / `uninstall` | Connects to or disconnects from coding agents |
