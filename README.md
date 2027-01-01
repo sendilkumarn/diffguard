@@ -15,11 +15,11 @@ steering one, that is trying to get around it. See [what it can't do](#what-it-c
 ## Install
 
 ```bash
-brew install sendilkumarn/diffguard/diffguard      # macOS & Linux
-npx @sendilkumarn/diffguard --help                 # npm / npx (macOS, Linux, Windows)
-mise use -g ubi:sendilkumarn/diffguard             # mise / ubi
-cargo binstall diffguard-cli                       # a release build, no toolchain needed
-cargo install diffguard-cli                        # builds from source
+brew install sendilkumarn/diffguard/diffguard      # Linux (Homebrew)
+npx @sendilkumarn/diffguard --help                 # npm / npx (Linux, Windows)
+mise use -g ubi:sendilkumarn/diffguard             # mise / ubi (Linux, Windows)
+cargo binstall diffguard-cli                       # prebuilt release binary (Linux, Windows)
+cargo install diffguard-cli                        # builds from source (macOS, Linux, Windows)
 curl -fsSL https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.sh | sh
 ```
 
@@ -31,8 +31,8 @@ irm https://raw.githubusercontent.com/sendilkumarn/diffguard/main/install.ps1 | 
 
 Linux packages and other ecosystems:
 
-- **macOS `.pkg` installer**: attached to [the releases page](https://github.com/sendilkumarn/diffguard/releases) for Apple Silicon (`arm64`) and Intel (`x86_64`).
 - **Debian/Ubuntu (`.deb`) & Fedora/RHEL (`.rpm`)**: attached to [the releases page](https://github.com/sendilkumarn/diffguard/releases) for `amd64` and `arm64`.
+- **macOS**: build from source with `cargo install diffguard-cli` or `nix profile install github:sendilkumarn/diffguard`.
 - **Flatpak**: `packaging/flatpak/io.github.sendilkumarn.diffguard.yml`
 - **Snap**: `snap/snapcraft.yaml`
 - **Arch Linux (AUR)**: `packaging/aur/PKGBUILD`
@@ -52,7 +52,7 @@ release's `SHA256SUMS` and stops on a mismatch, and you are invited to read it f
 
 ### Checking what you got
 
-Every release is signed. The tarballs carry a provenance attestation tying them to the workflow
+Every tagged release is signed. The tarballs carry a provenance attestation tying them to the workflow
 that built them:
 
 ```bash
@@ -311,7 +311,7 @@ The crate is `diffguard-lib`; the library it exposes is `diffguard`.
 
 ```toml
 [dependencies]
-diffguard-lib = "0.3"
+diffguard-lib = "0.6"
 ```
 
 ```rust

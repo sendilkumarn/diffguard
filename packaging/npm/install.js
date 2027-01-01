@@ -13,15 +13,11 @@ const REPO = process.env.DIFFGUARD_REPO || "sendilkumarn/diffguard";
 const VERSION = pkg.version;
 const TAG = `v${VERSION}`;
 
-function resolveTarget() {
-  const platform = process.platform;
-  const arch = process.arch;
-
-  if (platform === "darwin" && arch === "arm64") {
-    return { target: "aarch64-apple-darwin", ext: "tar.gz", exe: "diffguard" };
-  }
-  if (platform === "darwin" && arch === "x64") {
-    return { target: "x86_64-apple-darwin", ext: "tar.gz", exe: "diffguard" };
+function resolveTarget(platform = process.platform, arch = process.arch) {
+  if (platform === "darwin") {
+    throw new Error(
+      "Prebuilt macOS binaries are not published on GitHub Releases. Install from source with `cargo install diffguard-cli` or `nix profile install github:sendilkumarn/diffguard`."
+    );
   }
   if (platform === "linux" && arch === "x64") {
     return { target: "x86_64-unknown-linux-musl", ext: "tar.gz", exe: "diffguard" };
@@ -37,6 +33,35 @@ function resolveTarget() {
   }
 
   throw new Error(`Unsupported platform/arch: ${platform}/${arch}`);
+}
+
+function verifyChecksum(data, archive, sumsText) {
+  if (typeof sumsText !== "string" || sumsText.trim().length === 0) {
+    throw new Error(`SHA256SUMS is empty; refusing to install ${archive}`);
+  }
+  const line = sumsText
+    .split(/\r?\n/)
+    .find((l) => {
+      const trimmed = l.trim();
+      return (
+        trimmed.endsWith(` ${archive}`) ||
+        trimmed.endsWith(`/${archive}`) ||
+        trimmed.endsWith(`*${archive}`)
+      );
+    });
+  if (!line) {
+    throw new Error(`SHA256SUMS has no entry for ${archive}; refusing to install`);
+  }
+  const expected = line.trim().split(/\s+/)[0].toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(expected)) {
+    throw new Error(`SHA256SUMS entry for ${archive} is malformed`);
+  }
+  const actual = crypto.createHash("sha256").update(data).digest("hex");
+  if (expected !== actual) {
+    throw new Error(
+      `SHA-256 mismatch for ${archive}: expected ${expected}, got ${actual}`
+    );
+  }
 }
 
 function downloadBuffer(url, redirects = 5) {
@@ -84,32 +109,8 @@ async function main() {
   const baseUrl = `https://github.com/${REPO}/releases/download/${TAG}`;
 
   const data = await downloadBuffer(`${baseUrl}/${archive}`);
-
-  try {
-    const sumsBuf = await downloadBuffer(`${baseUrl}/SHA256SUMS`);
-    const sumsText = sumsBuf.toString("utf8");
-    const line = sumsText
-      .split(/\r?\n/)
-      .find(
-        (l) =>
-          l.trim().endsWith(` ${archive}`) ||
-          l.trim().endsWith(`/${archive}`) ||
-          l.trim().endsWith(`*${archive}`)
-      );
-    if (line) {
-      const expected = line.trim().split(/\s+/)[0].toLowerCase();
-      const actual = crypto.createHash("sha256").update(data).digest("hex");
-      if (expected !== actual) {
-        throw new Error(
-          `SHA-256 mismatch for ${archive}: expected ${expected}, got ${actual}`
-        );
-      }
-    }
-  } catch (err) {
-    if (err.message.startsWith("SHA-256 mismatch")) {
-      throw err;
-    }
-  }
+  const sumsBuf = await downloadBuffer(`${baseUrl}/SHA256SUMS`);
+  verifyChecksum(data, archive, sumsBuf.toString("utf8"));
 
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "diffguard-"));
   try {
@@ -144,7 +145,11 @@ async function main() {
   }
 }
 
-main().catch((err) => {
-  console.error(`diffguard postinstall failed: ${err.message}`);
-  process.exit(1);
-});
+if (require.main === module) {
+  main().catch((err) => {
+    console.error(`diffguard postinstall failed: ${err.message}`);
+    process.exit(1);
+  });
+}
+
+module.exports = { resolveTarget, verifyChecksum };

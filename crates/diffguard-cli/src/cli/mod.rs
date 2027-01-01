@@ -206,7 +206,7 @@ enum Command {
     },
     /// Connect to a coding agent, so risky actions are stopped before they run
     Init {
-        /// Which agent to connect (claude, codex, agy, or all)
+        /// Which agent to connect (claude, codex, agy, gemini, cursor, or all)
         #[arg(long, value_enum, default_value_t = AgentScope::Claude)]
         agent: AgentScope,
         /// Only for this project
@@ -221,7 +221,7 @@ enum Command {
     },
     /// Disconnect from a coding agent. Do this before deleting the program.
     Uninstall {
-        /// Which agent to disconnect (claude, codex, agy, or all)
+        /// Which agent to disconnect (claude, codex, agy, gemini, cursor, or all)
         #[arg(long, value_enum, default_value_t = AgentScope::Claude)]
         agent: AgentScope,
         /// Only for this project
@@ -230,7 +230,7 @@ enum Command {
     },
     /// Check that the connection to your coding agents works
     Doctor {
-        /// Check a specific agent (claude, codex, agy, or all)
+        /// Check a specific agent (claude, codex, agy, gemini, cursor, or all)
         #[arg(long, value_enum)]
         agent: Option<AgentScope>,
         /// Emit a single JSON report
