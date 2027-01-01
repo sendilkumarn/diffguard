@@ -286,6 +286,22 @@ mod tests {
         .unwrap();
         assert!(!pre_tool_hook.supports_ask());
 
+        // Each clause of the fallback `supports_ask` check must be satisfied.
+        let empty_hook: HookInput = serde_json::from_value(json!({})).unwrap();
+        assert!(!empty_hook.supports_ask());
+        let pre_tool_with_cmd: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "preToolUse",
+            "command": "ls"
+        }))
+        .unwrap();
+        assert!(!pre_tool_with_cmd.supports_ask());
+        let tool_name_with_cmd: HookInput = serde_json::from_value(json!({
+            "tool_name": "Shell",
+            "command": "ls"
+        }))
+        .unwrap();
+        assert!(!tool_name_with_cmd.supports_ask());
+
         assert_eq!(hook_reply(Verdict::Silent, "ok"), None);
         assert_eq!(hook_reply(Verdict::Ask, "why").unwrap()["permission"], "deny");
         assert_eq!(hook_reply(Verdict::Block, "no").unwrap()["permission"], "deny");

@@ -1363,8 +1363,29 @@ fn cursor_and_gemini_check_init_doctor_scan_and_uninstall() {
     assert_eq!(cursor_hooks["hooks"]["beforeShellExecution"].as_array().unwrap().len(), 1);
     assert_eq!(cursor_hooks["hooks"]["preToolUse"].as_array().unwrap().len(), 1);
     assert!(run(h, &["doctor", "--agent", "cursor"]).status.success());
+
+    // Partial Cursor install (missing beforeShellExecution or missing preToolUse) is flagged by doctor.
+    let mut only_pre = cursor_hooks.clone();
+    only_pre["hooks"].as_object_mut().unwrap().remove("beforeShellExecution");
+    write(&h.join(".cursor/hooks.json"), &only_pre.to_string());
+    let doc_pre = run(h, &["doctor", "--agent", "cursor"]);
+    assert!(!doc_pre.status.success());
+    assert!(stdout(&doc_pre).contains("differs from the current hook configuration"));
+
+    let mut only_shell = cursor_hooks.clone();
+    only_shell["hooks"].as_object_mut().unwrap().remove("preToolUse");
+    write(&h.join(".cursor/hooks.json"), &only_shell.to_string());
+    let doc_shell = run(h, &["doctor", "--agent", "cursor"]);
+    assert!(!doc_shell.status.success());
+    assert!(stdout(&doc_shell).contains("differs from the current hook configuration"));
+
+    // Restore full hooks, then uninstall and verify doctor reports not connected (not stale).
+    write(&h.join(".cursor/hooks.json"), &cursor_hooks.to_string());
     assert!(run(h, &["uninstall", "--agent", "cursor"]).status.success());
-    assert!(!run(h, &["doctor", "--agent", "cursor"]).status.success());
+    write(&h.join(".cursor/hooks.json"), r#"{"version": 1, "hooks": {}}"#);
+    let doc_uninstalled = run(h, &["doctor", "--agent", "cursor"]);
+    assert!(!doc_uninstalled.status.success());
+    assert!(!stdout(&doc_uninstalled).contains("differs from the current hook configuration"));
 
     // Gemini CLI recognizes single-underscore mcp_<server>_<tool> names.
     let gemini_mcp = run_check(

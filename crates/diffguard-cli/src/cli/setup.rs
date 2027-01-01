@@ -807,6 +807,8 @@ mod tests {
         for original in [
             json!({}),
             json!({ "version": 1, "hooks": { "afterFileEdit": [] } }),
+            json!({ "version": 2 }),
+            json!({ "version": 1, "extra": true }),
             json!({ "version": 1, "hooks": { "preToolUse": [{ "matcher": "Shell", "command": "mine" }] } }),
         ] {
             let mut settings = original.clone();
@@ -815,6 +817,26 @@ mod tests {
             assert!(remove_hook(AgentTarget::Cursor, &mut settings));
             assert_eq!(settings, original);
         }
+
+        // Gemini hook_matches_current requires both matching matcher and type == "command".
+        assert!(hook_matches_current(
+            AgentTarget::Gemini,
+            &json!({ "matcher": gemini::MATCHER }),
+            &json!({ "type": "command" }),
+        ));
+        assert!(!hook_matches_current(
+            AgentTarget::Gemini,
+            &json!({ "matcher": gemini::MATCHER }),
+            &json!({ "type": "http" }),
+        ));
+        assert!(!hook_matches_current(
+            AgentTarget::Gemini,
+            &json!({ "matcher": "other" }),
+            &json!({ "type": "command" }),
+        ));
+
+        // self_test fails when the target program cannot be executed.
+        assert!(self_test(AgentTarget::Cursor, "/nonexistent-diffguard-bin").is_err());
     }
 
     #[test]
