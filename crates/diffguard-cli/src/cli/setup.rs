@@ -192,6 +192,12 @@ fn check_agent(
         {
             checks.push(("fail", format!("{} disables the diffguard hook", path.display())));
         }
+        if agent == AgentTarget::Gemini
+            && (settings.pointer("/hooksConfig/enabled") == Some(&Value::Bool(false))
+                || settings.pointer("/tools/enableHooks") == Some(&Value::Bool(false)))
+        {
+            checks.push(("fail", format!("{} disables Gemini CLI hooks", path.display())));
+        }
         let found = our_hooks(agent, &settings);
         if agent == AgentTarget::Cursor && !found.is_empty() {
             let has_shell = settings["hooks"]["beforeShellExecution"]
