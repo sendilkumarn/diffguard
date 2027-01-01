@@ -1155,7 +1155,7 @@ fn allow_adds_validates_and_previews_rules() {
                     "type": "tool_use",
                     "id": "t1",
                     "name": "Bash",
-                    "input": { "command": "rm -rf ~/.cache/demo" }
+                    "input": { "command": "rm -rf /srv/cache/demo" }
                 }]
             }
         })
@@ -1175,7 +1175,7 @@ fn allow_adds_validates_and_previews_rules() {
             "--rule",
             "delete_outside",
             "--path",
-            "~/.cache/**",
+            "/srv/cache/**",
             "--preview",
             "--dry-run",
             "--history-path",
@@ -1188,15 +1188,17 @@ fn allow_adds_validates_and_previews_rules() {
     assert!(!h.join(".config/diffguard/rules.toml").exists());
 
     // Writing --rule and --trust persists valid rules.toml.
-    let write_out =
-        run(h, &["allow", "--rule", "delete_outside", "--path", "~/.cache/**", "--trust", "cargo"]);
+    let write_out = run(
+        h,
+        &["allow", "--rule", "delete_outside", "--path", "/srv/cache/**", "--trust", "cargo"],
+    );
     assert!(write_out.status.success(), "{}", String::from_utf8_lossy(&write_out.stderr));
     assert!(run(h, &["validate"]).status.success());
 
     // Explain confirms the allowance is now active.
     let explained = command(h)
         .current_dir(h)
-        .args(["explain", "rm -rf ~/.cache/demo", "--json"])
+        .args(["explain", "rm -rf /srv/cache/demo", "--json"])
         .output()
         .unwrap();
     assert!(explained.status.success());
