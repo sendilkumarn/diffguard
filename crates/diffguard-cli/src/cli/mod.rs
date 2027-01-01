@@ -1,6 +1,7 @@
 //! The command line. Everything that touches files or the environment is here.
 
 mod check;
+mod explain;
 mod log;
 mod mcp_proxy;
 mod ports;
@@ -15,8 +16,7 @@ use std::process::ExitCode;
 use std::{env, fs, io};
 
 use clap::{Parser, Subcommand, ValueEnum};
-use diffguard::effects::analyze_findings;
-use diffguard::{Action, Context, Mode, Rules, Verdict, worktrees};
+use diffguard::{Context, Mode, Rules, Verdict, worktrees};
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -127,8 +127,30 @@ enum Command {
         #[arg(long)]
         json: bool,
     },
-    /// Show what a shell command would do and how each mode treats it. Doesn't run it.
-    Explain { command: String },
+    /// Show what an action would do and how each mode treats it. Doesn't run it.
+    Explain {
+        /// Shell command to analyze
+        #[arg(
+            required_unless_present_any = ["read", "write", "delete"],
+            conflicts_with_all = ["read", "write", "delete"]
+        )]
+        command: Option<String>,
+        /// Explain reading a file at this path
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["command", "write", "delete"])]
+        read: Option<String>,
+        /// Explain writing a file at this path
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["command", "read", "delete"])]
+        write: Option<String>,
+        /// Explain deleting a file at this path
+        #[arg(long, value_name = "PATH", conflicts_with_all = ["command", "read", "write"])]
+        delete: Option<String>,
+        /// Treat `--delete` as recursive
+        #[arg(long, requires = "delete")]
+        recursive: bool,
+        /// Emit a single JSON report
+        #[arg(long)]
+        json: bool,
+    },
     /// Show open ports that an agent is responsible for
     Ports {
         /// Include ports no agent opened
@@ -211,7 +233,9 @@ pub fn run() -> ExitCode {
             Ok(false) => return ExitCode::FAILURE,
             Err(e) => Err(e),
         },
-        Command::Explain { command } => explain(command),
+        Command::Explain { command, read, write, delete, recursive, json } => {
+            explain::run(explain::ExplainOptions { command, read, write, delete, recursive, json })
+        }
         Command::Ports { all, json } => ports::run(all, json),
         Command::Init { agent, project, mode, dry_run } => {
             setup::init(agent, project, mode, dry_run)
@@ -324,31 +348,6 @@ fn word(verdict: Verdict) -> &'static str {
     }
 }
 
-fn explain(command: String) -> Result<()> {
-    let home = home()?;
-    let cwd = env::current_dir()?.to_string_lossy().into_owned();
-    let effects =
-        analyze_findings(&Action::Shell { command }, &live_context(&cwd, &cwd, &home)).effects;
-    let yours = load_rules(&home, Some(&cwd))?;
-    if effects.is_empty() {
-        println!("Nothing risky recognized.");
-    }
-    for effect in &effects {
-        // The detail is what an `[[allow]]` entry's `commands` must name, so
-        // this listing is also where someone finds the string to write.
-        let allowed = if effect.allowed_by(&yours) { "   (allowed by your rules)" } else { "" };
-        println!("- {}: {}{allowed}", effect.kind.describe(), effect.detail);
-    }
-    println!();
-    let verdict =
-        |rules: &Rules| effects.iter().map(|f| f.verdict(rules)).max().unwrap_or(Verdict::Silent);
-    for mode in Mode::ALL {
-        println!("{:<10} {}", mode.name(), word(verdict(&Rules::from_mode(mode))));
-    }
-    println!("{:<10} {}", "your rules", word(verdict(&yours)));
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -399,8 +398,22 @@ mod tests {
             Command::Validate { path: Some(_), project: false, json: true }
         ));
         assert!(matches!(
-            Cli::try_parse_from(["diffguard", "explain", "rm -rf /"]).unwrap().command,
-            Command::Explain { .. }
+            Cli::try_parse_from(["diffguard", "explain", "rm -rf /", "--json"]).unwrap().command,
+            Command::Explain { command: Some(_), json: true, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "explain", "--read", ".env"]).unwrap().command,
+            Command::Explain { read: Some(_), command: None, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "explain", "--write", "/etc/passwd"])
+                .unwrap()
+                .command,
+            Command::Explain { write: Some(_), command: None, .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "explain", "--delete", "/tmp/a"]).unwrap().command,
+            Command::Explain { delete: Some(_), command: None, .. }
         ));
         assert!(matches!(
             Cli::try_parse_from(["diffguard", "ports", "--all", "--json"]).unwrap().command,
