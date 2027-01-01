@@ -2,6 +2,7 @@
 
 mod check;
 mod log;
+mod mcp_proxy;
 mod ports;
 mod privacy;
 mod scan;
@@ -150,6 +151,15 @@ enum Command {
         #[arg(short, long, default_value_t = 20)]
         number: usize,
     },
+    /// Wrap a stdio MCP server and guard its `tools/call` requests
+    McpProxy {
+        /// Optional server name used for MCP tool classification
+        #[arg(long)]
+        server: Option<String>,
+        /// The MCP server command and arguments to wrap
+        #[arg(last = true, required = true)]
+        command: Vec<String>,
+    },
     /// Judge one action, read as JSON from standard input. Agent hooks run this.
     #[command(hide = true)]
     Check {
@@ -178,6 +188,10 @@ pub fn run() -> ExitCode {
             Err(e) => Err(e),
         },
         Command::Log { number } => log::show(number),
+        Command::McpProxy { server, command } => match mcp_proxy::run(server, command) {
+            Ok(code) => return code,
+            Err(e) => Err(e),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,
@@ -362,6 +376,20 @@ mod tests {
         assert!(matches!(
             Cli::try_parse_from(["diffguard", "check", "--agent", "agy"]).unwrap().command,
             Command::Check { agent: Some(AgentTarget::Agy) }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from([
+                "diffguard",
+                "mcp-proxy",
+                "--server",
+                "fs",
+                "--",
+                "npx",
+                "server"
+            ])
+            .unwrap()
+            .command,
+            Command::McpProxy { server: Some(_), .. }
         ));
     }
 

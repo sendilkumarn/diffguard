@@ -1,5 +1,17 @@
 # Changelog
 
+## Unreleased
+
+### Added
+- **Gemini CLI & Cursor integrations**: `diffguard init`, `uninstall`, `doctor`, `check`, and `scan --agent gemini|cursor|all` now support Gemini CLI (`BeforeTool` hooks) and Cursor (`preToolUse` / `beforeShellExecution` hooks).
+- **Standalone MCP stdio proxy (`diffguard mcp-proxy -- <cmd>`)**: wraps any stdio MCP server, guards `tools/call` requests with diffguard's rules, returns JSON-RPC error `-32001` on blocked/asked calls, and forwards everything else.
+- **PowerShell analyzer**: analyzes `Action::PowerShell` and inline `pwsh` / `powershell` invocations for destructive deletes, `irm`/`iwr | iex` remote code execution, `-EncodedCommand`, persistence (`$PROFILE`, scheduled tasks), firewall/ACL changes, privilege elevation, and secret exfiltration.
+- **Deeper shell & container analysis**:
+  - Catches staging secrets with `git add` / `git stage`.
+  - Catches `docker`/`podman run|create --privileged`, Docker/Podman socket mounts, credential-directory mounts, and critical host bind mounts.
+  - Inspects `Makefile`, `justfile`, and `Taskfile.yml` targets for `make`, `just`, and `task`.
+  - Adds destructive checks for `terraform state rm|mv`, `kubectl replace --force`, `prisma db push --force-reset`, `drizzle-kit push|drop --force`, `alembic downgrade base`, `diesel database reset`, and `schema:drop`.
+
 ## 0.6.0 (2026-12-30)
 
 ### Added

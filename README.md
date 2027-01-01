@@ -74,10 +74,12 @@ cosign verify-blob SHA256SUMS \
 diffguard scan                     # Claude Code sessions (default)
 diffguard scan --agent codex       # OpenAI Codex CLI sessions
 diffguard scan --agent agy         # Antigravity (agy) transcripts
+diffguard scan --agent gemini      # Gemini CLI sessions
+diffguard scan --agent cursor      # Cursor transcripts
 diffguard scan --agent all         # all detected agent histories
 ```
 
-`scan` reads your past Claude Code, Codex, or Antigravity (`agy`) sessions and shows what it would
+`scan` reads your past Claude Code, Codex, Antigravity (`agy`), Gemini CLI, or Cursor sessions and shows what it would
 have flagged. It only reads.
 
 To preview a replacement for your user rules, run `diffguard scan --compare proposed.toml`.
@@ -125,14 +127,16 @@ Add `--project` to both commands for a project installation.
 diffguard init                     # connects to Claude Code, keeping a backup of your settings
 diffguard init --agent codex       # connects to OpenAI Codex CLI (~/.codex/hooks.json)
 diffguard init --agent agy         # connects to Antigravity (~/.gemini/config/hooks.json)
-diffguard init --agent all         # connects to all three
+diffguard init --agent gemini      # connects to Gemini CLI (~/.gemini/settings.json)
+diffguard init --agent cursor      # connects to Cursor (~/.cursor/hooks.json)
+diffguard init --agent all         # connects to all supported agents
 diffguard doctor                   # checks that it really blocks
 ```
 
-Use `init --dry-run` to see the change first, or `init --project` for one project only (`.claude/settings.local.json`, `.codex/hooks.json`, or `.agents/hooks.json`).
+Use `init --dry-run` to see the change first, or `init --project` for one project only (`.claude/settings.local.json`, `.codex/hooks.json`, `.agents/hooks.json`, `.gemini/settings.json`, or `.cursor/hooks.json`).
 New sessions pick it up. For Codex, approve the hook interactively via `/hooks` in a session.
 
-**Run `diffguard uninstall` before deleting the program** (add `--agent codex`, `--agent agy`, or `--agent all` as needed). If Claude Code can't start diffguard,
+**Run `diffguard uninstall` before deleting the program** (add `--agent codex`, `--agent agy`, `--agent gemini`, `--agent cursor`, or `--agent all` as needed). If Claude Code can't start diffguard,
 it blocks every action it would have checked. That is on purpose: a guard that silently stops
 working is worse than none.
 
@@ -148,9 +152,10 @@ Releases provide binaries for Linux (`x86_64`, `aarch64`, plus `.deb` and `.rpm`
 | `diffguard scan` | Finds risky actions in past sessions |
 | `diffguard ports` | Shows open ports an agent is responsible for |
 | `diffguard explain '<command>'` | Shows what a command would do, without running it |
-| `diffguard init` / `uninstall` | Connects to or disconnects from Claude Code |
+| `diffguard init` / `uninstall` | Connects to or disconnects from coding agents |
 | `diffguard doctor` | Checks the connection |
 | `diffguard log` | Shows what was asked about or blocked |
+| `diffguard mcp-proxy -- <cmd>` | Wraps a stdio MCP server and guards its `tools/call` requests |
 
 ## Modes
 
@@ -255,13 +260,14 @@ PORT   REACHABLE FROM    PROCESS                  OPENED BY
 belong to other users, or tell who started a container. On macOS it can't recognize servers that
 outlived their agent.
 
-## npm scripts
+## npm scripts & task runners
 
 For plain `npm run <name>`, `npm run-script <name>`, `npm test`, `npm start`
 and `npm stop`, diffguard reads the current directory's `package.json` and checks the named
-script plus its pre- and post-hooks as shell commands. Findings name the script. Workspace
-selection, npm configuration, and arguments forwarded to the script are outside this check.
-History scans use manifests recorded in the session.
+script plus its pre- and post-hooks as shell commands. Likewise, `make <target>`, `just <recipe>`,
+and `task <name>` inspect `Makefile`, `justfile`, and `Taskfile.yml` targets. Findings name the
+script or target. Workspace selection, npm configuration, and arguments forwarded to the script are
+outside this check. History scans use manifests recorded in the session.
 
 ## Checking it holds
 
@@ -272,9 +278,10 @@ the suite already asserts on, and `cargo test` replays all of it on every commit
 
 ## What it can't do
 
-- **See inside programs.** It reads shell scripts, but not what a Python file, a `Makefile` or a
-  test suite does. Only strict mode asks about those. It does read a command such code hands back
-  to a shell, as `os.system` and `execSync` do, when that command is written out in full.
+- **See inside programs.** It reads shell scripts, `package.json` scripts, `Makefile`, `justfile`,
+  and `Taskfile.yml` targets, but not arbitrary Python files or compiled test suites. Only strict
+  mode asks about those. It does read a command such code hands back to a shell, as `os.system` and
+  `execSync` do, when that command is written out in full.
 - **Catch everything in a script.** Inside a script file, deletes whose target depends on the
   script's arguments are not reported, since nearly every script would trigger that.
 - **Know every wrapper.** It reads through the common ones, `sudo`, `env`, `timeout`, `xargs`,
@@ -288,7 +295,9 @@ the suite already asserts on, and `cargo test` replays all of it on every commit
 - **Judge the agent's own web requests.** Those do not come through a tool call.
 - **Enforce across tool calls.** The live hook judges one request at a time. A later
   `scan --privacy` can link a recorded sensitive-file copy to a subsequent upload request.
-- **Understand PowerShell.** It asks every time.
+- **Full PowerShell semantics.** Common destructive deletes, `irm`/`iwr | iex`, `-EncodedCommand`,
+  firewall/permission changes, persistence, and secret exfiltration are analyzed, but complex
+  PowerShell scripts and dynamic expressions are not fully evaluated.
 - **Stop something determined.** A program can do anything its user can. For real protection, also
   give agents limited credentials, use a sandbox, and keep backups they can't reach.
 
