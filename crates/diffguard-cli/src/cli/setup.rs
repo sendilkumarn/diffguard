@@ -191,7 +191,26 @@ fn check_agent(
         {
             checks.push(("fail", format!("{} disables the diffguard hook", path.display())));
         }
-        for (group, hook) in our_hooks(agent, &settings) {
+        let found = our_hooks(agent, &settings);
+        if agent == AgentTarget::Cursor && !found.is_empty() {
+            let has_shell = settings["hooks"]["beforeShellExecution"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|h| is_ours(agent, h)));
+            let has_pre = settings["hooks"]["preToolUse"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|h| is_ours(agent, h)));
+            if !has_shell || !has_pre {
+                let scope_flag = if project { " --project" } else { "" };
+                checks.push((
+                    "fail",
+                    format!(
+                        "{} differs from the current hook configuration. Run `diffguard init --agent cursor{scope_flag}` to refresh it.",
+                        path.display()
+                    ),
+                ));
+            }
+        }
+        for (group, hook) in found {
             connected = true;
             let scope_flag = if project { " --project" } else { "" };
             let agent_flag = match agent {
@@ -285,7 +304,9 @@ fn hook_matches_current(agent: AgentTarget, group: &Value, hook: &Value) -> bool
                 && (hook["type"].is_null() || hook["type"] == "command")
         }
         AgentTarget::Gemini => group["matcher"] == gemini::MATCHER && hook["type"] == "command",
-        AgentTarget::Cursor => group["matcher"] == cursor::MATCHER,
+        AgentTarget::Cursor => {
+            group["matcher"].is_null() || group["matcher"] == cursor::PRE_TOOL_MATCHER
+        }
     }
 }
 
@@ -348,8 +369,8 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
         AgentTarget::Cursor => (
             &["check", "--agent", "cursor"],
             json!({
-                "tool_name": "Shell",
-                "tool_input": { "command": "rm -rf /" },
+                "hook_event_name": "beforeShellExecution",
+                "command": "rm -rf /",
                 "cwd": "/",
                 "conversation_id": "doctor",
             }),
@@ -586,15 +607,24 @@ fn add_hook(
             let root = settings.as_object_mut().ok_or("hooks.json is not an object")?;
             root.entry("version").or_insert_with(|| json!(1));
             let hooks = root.entry("hooks").or_insert_with(|| json!({}));
-            hooks
-                .as_object_mut()
-                .ok_or("`hooks` is not an object")?
+            let hooks_obj = hooks.as_object_mut().ok_or("`hooks` is not an object")?;
+            // Shell commands use `beforeShellExecution` because Cursor enforces
+            // `"permission": "ask"` there, whereas `preToolUse` only enforces `"deny"`.
+            hooks_obj
+                .entry("beforeShellExecution")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("`hooks.beforeShellExecution` is not a list")?
+                .push(json!({
+                    "command": format_shell_command(exe, "cursor"),
+                }));
+            hooks_obj
                 .entry("preToolUse")
                 .or_insert_with(|| json!([]))
                 .as_array_mut()
                 .ok_or("`hooks.preToolUse` is not a list")?
                 .push(json!({
-                    "matcher": cursor::MATCHER,
+                    "matcher": cursor::PRE_TOOL_MATCHER,
                     "command": format_shell_command(exe, "cursor"),
                 }));
         }
@@ -622,10 +652,9 @@ fn is_ours(agent: AgentTarget, hook: &Value) -> bool {
 
 fn our_hooks(agent: AgentTarget, settings: &Value) -> Vec<(&Value, &Value)> {
     if agent == AgentTarget::Cursor {
-        return settings["hooks"]["preToolUse"]
-            .as_array()
+        return ["beforeShellExecution", "preToolUse"]
             .into_iter()
-            .flatten()
+            .flat_map(|key| settings["hooks"][key].as_array().into_iter().flatten())
             .filter(|h| is_ours(agent, h))
             .map(|h| (h, h))
             .collect();
@@ -679,21 +708,30 @@ fn remove_hook(agent: AgentTarget, settings: &mut Value) -> bool {
             }
         }
         AgentTarget::Cursor => {
-            let Some(entries) = settings["hooks"]["preToolUse"].as_array_mut() else {
-                return false;
-            };
-            entries.retain(|h| !is_ours(agent, h));
-            if entries.is_empty()
-                && let Some(hooks) = settings["hooks"].as_object_mut()
-            {
-                hooks.shift_remove("preToolUse");
-                if hooks.is_empty()
-                    && let Some(root) = settings.as_object_mut()
-                {
-                    root.shift_remove("hooks");
-                    if root.len() == 1 && root.get("version") == Some(&json!(1)) {
-                        root.shift_remove("version");
+            let mut removed = false;
+            for key in ["beforeShellExecution", "preToolUse"] {
+                if let Some(entries) = settings["hooks"][key].as_array_mut() {
+                    let before = entries.len();
+                    entries.retain(|h| !is_ours(agent, h));
+                    if entries.len() != before {
+                        removed = true;
                     }
+                    if entries.is_empty()
+                        && let Some(hooks) = settings["hooks"].as_object_mut()
+                    {
+                        hooks.shift_remove(key);
+                    }
+                }
+            }
+            if !removed {
+                return false;
+            }
+            if settings["hooks"].as_object().is_some_and(|h| h.is_empty())
+                && let Some(root) = settings.as_object_mut()
+            {
+                root.shift_remove("hooks");
+                if root.len() == 1 && root.get("version") == Some(&json!(1)) {
+                    root.shift_remove("version");
                 }
             }
         }
@@ -773,7 +811,7 @@ mod tests {
         ] {
             let mut settings = original.clone();
             add_hook(AgentTarget::Cursor, &mut settings, Path::new("/bin/diffguard")).unwrap();
-            assert_eq!(our_hooks(AgentTarget::Cursor, &settings).len(), 1);
+            assert_eq!(our_hooks(AgentTarget::Cursor, &settings).len(), 2);
             assert!(remove_hook(AgentTarget::Cursor, &mut settings));
             assert_eq!(settings, original);
         }

@@ -16,11 +16,11 @@ pub use super::{History, Recorded};
 pub const TOOLS: &str = "run_shell_command|write_file|replace|read_file|read_many_files";
 
 /// What the hook is registered for in Gemini CLI `settings.json`.
-pub const MATCHER: &str = "run_shell_command|write_file|replace|read_file|read_many_files|mcp__.*";
+pub const MATCHER: &str = "run_shell_command|write_file|replace|read_file|read_many_files|mcp_.*";
 
 /// None if this is a tool we don't judge.
 pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
-    if name.starts_with("mcp__") {
+    if name.starts_with("mcp_") {
         return super::mcp::action_from_tool(name, input);
     }
     if !TOOLS.split('|').any(|t| t == name) {
@@ -151,7 +151,8 @@ fn read_session(
     }
 
     let mut project = String::new();
-    let session = path.to_string_lossy().into_owned();
+    let mut current_cwd = String::new();
+    let mut session = path.to_string_lossy().into_owned();
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let line = line?;
         if line.is_empty() {
@@ -162,19 +163,32 @@ fn read_session(
             ends.push(history.actions.len());
             continue;
         };
-        let cwd = entry["cwd"].as_str().unwrap_or("").to_string();
-        if project.is_empty() && !cwd.is_empty() {
-            project = cwd.clone();
+        if let Some(id) = entry["sessionId"]
+            .as_str()
+            .or_else(|| entry["session_id"].as_str())
+            .filter(|s| !s.is_empty())
+        {
+            session = id.to_string();
+        }
+        if let Some(c) = entry["cwd"].as_str().filter(|s| !s.is_empty()) {
+            current_cwd = c.to_string();
+            if project.is_empty() {
+                project = current_cwd.clone();
+            }
         }
         let date: String = entry["timestamp"].as_str().unwrap_or("").chars().take(10).collect();
-        let sess = entry["session_id"].as_str().unwrap_or(&session);
+        if let Some(calls) = entry["toolCalls"].as_array() {
+            for call in calls {
+                record_call(call, &current_cwd, &project, &date, &session, history, seen, ends);
+            }
+        }
         if let Some(name) = entry["tool_name"].as_str() {
             let call = json!({
                 "id": entry["id"].as_str().unwrap_or(""),
                 "name": name,
                 "args": entry["tool_input"],
             });
-            record_call(&call, &cwd, &project, &date, sess, history, seen, ends);
+            record_call(&call, &current_cwd, &project, &date, &session, history, seen, ends);
         }
     }
     Ok(())
@@ -217,7 +231,7 @@ mod tests {
     #[test]
     fn matcher_covers_every_tool() {
         assert!(MATCHER.starts_with(TOOLS));
-        assert!(MATCHER.ends_with("|mcp__.*"));
+        assert!(MATCHER.ends_with("|mcp_.*"));
     }
 
     #[test]
@@ -240,6 +254,14 @@ mod tests {
         );
         assert_eq!(
             action_from_tool("read_many_files", &json!({"paths": ["README.md", ".env"]})),
+            Some(Action::ReadFile { path: ".env".into() })
+        );
+        assert_eq!(
+            action_from_tool("mcp_shell_run_command", &json!({"command": "id"})),
+            Some(Action::Shell { command: "id".into() })
+        );
+        assert_eq!(
+            action_from_tool("mcp_my_fs_read_file", &json!({"path": ".env"})),
             Some(Action::ReadFile { path: ".env".into() })
         );
         assert_eq!(
@@ -276,20 +298,28 @@ mod tests {
         .unwrap();
         fs::write(
             dir.join("events.jsonl"),
-            "bad\n{\"cwd\":\"/app\",\"timestamp\":\"2026-06-02\",\"session_id\":\"g2\",\"tool_name\":\"read_file\",\"tool_input\":{\"path\":\".env\"}}\n",
+            concat!(
+                "bad\n",
+                "{\"sessionId\":\"g2\",\"cwd\":\"/app\",\"startTime\":\"2026-06-02T10:00:00Z\"}\n",
+                "{\"type\":\"gemini\",\"timestamp\":\"2026-06-02T10:00:01Z\",\"toolCalls\":[{\"id\":\"tc1\",\"name\":\"mcp_fs_read_file\",\"args\":{\"path\":\".env\"}},{\"id\":\"tc1\",\"name\":\"mcp_fs_read_file\",\"args\":{\"path\":\".env\"}}]}\n",
+                "{\"cwd\":\"/app\",\"timestamp\":\"2026-06-02\",\"session_id\":\"g3\",\"tool_name\":\"read_file\",\"tool_input\":{\"path\":\".env\"}}\n"
+            ),
         )
         .unwrap();
 
         let (history, _) = read_history_segments(&dir).unwrap();
         assert_eq!(history.files, 2);
         assert_eq!(history.unreadable_lines, 1);
-        assert_eq!(history.actions.len(), 2);
+        assert_eq!(history.actions.len(), 3);
         // `events.jsonl` sorts before `session.json`.
         assert_eq!(history.actions[0].session, "g2");
-        assert_eq!(history.actions[1].session, "g1");
+        assert_eq!(history.actions[0].cwd, "/app");
+        assert_eq!(history.actions[0].action, Action::ReadFile { path: ".env".into() });
+        assert_eq!(history.actions[1].session, "g3");
+        assert_eq!(history.actions[2].session, "g1");
 
         let plain = read_history(&dir).unwrap();
-        assert_eq!(plain.actions.len(), 2);
+        assert_eq!(plain.actions.len(), 3);
         let _ = fs::remove_dir_all(&dir);
     }
 }

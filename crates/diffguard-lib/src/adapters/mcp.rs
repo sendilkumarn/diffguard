@@ -37,9 +37,46 @@ const DELETES_TREE: &[&str] =
 const DESTRUCTIVE: &[&str] =
     &["delete", "destroy", "drop", "remove", "truncate", "wipe", "purge", "revoke", "reset"];
 
-/// The tool's own name, with the `mcp__<server>__` prefix taken off.
+/// The tool's own name, with its MCP prefix taken off:
+/// - `mcp__<server>__<tool>` (Claude Code, Codex, agy)
+/// - `MCP:<tool>` or `MCP:<server>:<tool>` (Cursor)
+/// - `mcp_<server>_<tool>` (Gemini CLI)
 pub fn tool_name(name: &str) -> Option<&str> {
-    name.strip_prefix("mcp__")?.rsplit("__").next()
+    if let Some(rest) = name.strip_prefix("mcp__") {
+        return rest.rsplit("__").next().filter(|s| !s.is_empty());
+    }
+    if let Some(rest) = name.strip_prefix("MCP:") {
+        let after_colon = rest.rsplit(':').next().unwrap_or(rest);
+        return after_colon.rsplit("__").next().filter(|s| !s.is_empty());
+    }
+    if let Some(rest) = name.strip_prefix("mcp_") {
+        return single_underscore_tool(rest);
+    }
+    None
+}
+
+/// Resolve the `<tool>` portion of a single-underscore `mcp_<server>_<tool>` name.
+///
+/// Because both `<server>` and `<tool>` may contain single underscores (e.g.
+/// `mcp_my_server_read_file`), try every `_`-delimited suffix against the known
+/// tool lists first, falling back to everything after the first `_`.
+fn single_underscore_tool(rest: &str) -> Option<&str> {
+    let (_, after_first) = rest.split_once('_')?;
+    if after_first.is_empty() {
+        return None;
+    }
+    for (idx, _) in rest.match_indices('_') {
+        let candidate = &rest[idx + 1..];
+        if RUNS.contains(&candidate)
+            || WRITES.contains(&candidate)
+            || READS.contains(&candidate)
+            || DELETES_ONE.contains(&candidate)
+            || DELETES_TREE.contains(&candidate)
+        {
+            return Some(candidate);
+        }
+    }
+    Some(after_first)
 }
 
 /// The first of `keys` the input actually carries. Servers spell the same
@@ -105,6 +142,17 @@ mod tests {
         assert_eq!(tool_name("mcp__my_server__run_command"), Some("run_command"));
         // A server with underscores of its own still ends in its tool.
         assert_eq!(tool_name("mcp__a__b__delete_file"), Some("delete_file"));
+        // Cursor MCP:<tool> naming.
+        assert_eq!(tool_name("MCP:read_file"), Some("read_file"));
+        assert_eq!(tool_name("MCP:fs:write_file"), Some("write_file"));
+        assert_eq!(tool_name("MCP:"), None);
+        // Gemini CLI mcp_<server>_<tool> naming.
+        assert_eq!(tool_name("mcp_fs_read_file"), Some("read_file"));
+        assert_eq!(tool_name("mcp_my_server_run_command"), Some("run_command"));
+        assert_eq!(tool_name("mcp_my_server_delete_directory"), Some("delete_directory"));
+        assert_eq!(tool_name("mcp_db_drop_table"), Some("drop_table"));
+        assert_eq!(tool_name("mcp_alone"), None);
+        assert_eq!(tool_name("mcp_server_"), None);
         assert_eq!(tool_name("Bash"), None);
     }
 
