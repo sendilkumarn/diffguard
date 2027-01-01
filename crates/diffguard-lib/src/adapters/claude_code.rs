@@ -31,7 +31,7 @@ pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
     let field = |key: &str| input.get(key).and_then(Value::as_str).map(str::to_string);
     let write = |key: &str, content| Some(Action::WriteFile { path: field(key)?, content });
     let action = match name {
-        "PowerShell" => None,
+        "PowerShell" => field("command").map(|command| Action::PowerShell { command }),
         // Monitor can also watch a socket, which has no command.
         "Monitor" if input.get("command").is_none() => return None,
         "Bash" | "Monitor" => field("command").map(|command| Action::Shell { command }),
@@ -184,6 +184,10 @@ mod tests {
         assert_eq!(action_from_tool("Monitor", &json!({"socket": "/tmp/s"})), None);
         assert_eq!(
             action_from_tool("PowerShell", &json!({"command": "ls"})),
+            Some(Action::PowerShell { command: "ls".into() })
+        );
+        assert_eq!(
+            action_from_tool("PowerShell", &json!({})),
             Some(Action::Unreadable { what: "PowerShell call we can't read".into() })
         );
         assert_eq!(

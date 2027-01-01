@@ -30,6 +30,9 @@ pub enum Action {
     Shell {
         command: String,
     },
+    PowerShell {
+        command: String,
+    },
     WriteFile {
         path: String,
         /// The whole new content, when the action says what it is.

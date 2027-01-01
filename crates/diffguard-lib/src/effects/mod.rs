@@ -3,6 +3,7 @@
 mod heredoc;
 mod network;
 mod paths;
+mod powershell;
 mod programs;
 mod shell;
 
@@ -275,6 +276,7 @@ pub fn analyze(action: &Action, ctx: &Context) -> Analysis {
 pub fn analyze_findings(action: &Action, ctx: &Context) -> AnalysisReport<Finding> {
     let report = match action {
         Action::Shell { command } => return shell::analyze(command, ctx),
+        Action::PowerShell { command } => return powershell::analyze(command, ctx),
         Action::WriteFile { path, content } => Analysis {
             effects: paths::write_effect(path, Some(&ctx.cwd), ctx).into_iter().collect(),
             signals: vec![],
