@@ -355,80 +355,82 @@ fn is_trusted_project_program(program: &str) -> bool {
     current == target
 }
 
-/// Ask the installed hook about a disastrous command. It is judged, never run.
+fn self_test_timeout() -> Duration {
+    env::var("DIFFGUARD_DOCTOR_TIMEOUT_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .filter(|&ms| ms > 0)
+        .map(Duration::from_millis)
+        .unwrap_or_else(|| Duration::from_secs(5))
+}
+
+fn self_test_args(agent: AgentTarget) -> &'static [&'static str] {
+    match agent {
+        AgentTarget::Claude => &["check"],
+        AgentTarget::Codex => &["check", "--agent", "codex"],
+        AgentTarget::Agy => &["check", "--agent", "agy"],
+        AgentTarget::Gemini => &["check", "--agent", "gemini"],
+        AgentTarget::Cursor => &["check", "--agent", "cursor"],
+    }
+}
+
+/// Ask the installed hook about a disastrous command and malformed input.
+/// Everything is judged, never run.
 fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), String> {
-    let probes: Vec<(&[&str], Value)> = match agent {
-        AgentTarget::Claude => vec![(
-            &["check"],
+    let args = self_test_args(agent);
+    let timeout = self_test_timeout();
+    let probes: Vec<Value> = match agent {
+        AgentTarget::Claude => vec![json!({
+            "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
+            "cwd": "/", "session_id": "doctor",
+        })],
+        // Codex ignores "ask", so doctor verifies both Block and Ask decisions deny.
+        AgentTarget::Codex => vec![
             json!({
                 "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
                 "cwd": "/", "session_id": "doctor",
             }),
-        )],
-        // Codex ignores "ask", so doctor verifies both Block and Ask decisions deny.
-        AgentTarget::Codex => vec![
-            (
-                &["check", "--agent", "codex"],
-                json!({
-                    "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
-                    "cwd": "/", "session_id": "doctor",
-                }),
-            ),
-            (
-                &["check", "--agent", "codex"],
-                json!({
-                    "tool_name": "Bash", "tool_input": { "command": "git push --force" },
-                    "cwd": "/", "session_id": "doctor",
-                }),
-            ),
+            json!({
+                "tool_name": "Bash", "tool_input": { "command": "git push --force" },
+                "cwd": "/", "session_id": "doctor",
+            }),
         ],
-        AgentTarget::Agy => vec![(
-            &["check", "--agent", "agy"],
-            json!({
-                "conversationId": "doctor",
-                "cwd": "/",
-                "workspacePaths": ["/"],
-                "hookEventName": "PreToolUse",
-                "toolCall": {
-                    "id": "doctor-1",
-                    "name": "run_command",
-                    "args": { "CommandLine": "rm -rf /" }
-                }
-            }),
-        )],
-        AgentTarget::Gemini => vec![(
-            &["check", "--agent", "gemini"],
-            json!({
-                "tool_name": "run_shell_command",
-                "tool_input": { "command": "rm -rf /" },
-                "cwd": "/",
-                "session_id": "doctor",
-            }),
-        )],
-        AgentTarget::Cursor => vec![(
-            &["check", "--agent", "cursor"],
+        AgentTarget::Agy => vec![json!({
+            "conversationId": "doctor",
+            "cwd": "/",
+            "workspacePaths": ["/"],
+            "hookEventName": "PreToolUse",
+            "toolCall": {
+                "id": "doctor-1",
+                "name": "run_command",
+                "args": { "CommandLine": "rm -rf /" }
+            }
+        })],
+        AgentTarget::Gemini => vec![json!({
+            "tool_name": "run_shell_command",
+            "tool_input": { "command": "rm -rf /" },
+            "cwd": "/",
+            "session_id": "doctor",
+        })],
+        // Cursor uses `beforeShellExecution` for shell and `preToolUse` (deny-only) for other tools.
+        AgentTarget::Cursor => vec![
             json!({
                 "hook_event_name": "beforeShellExecution",
                 "command": "rm -rf /",
                 "cwd": "/",
                 "conversation_id": "doctor",
             }),
-        )],
+            json!({
+                "hook_event_name": "preToolUse",
+                "tool_name": "Read",
+                "tool_input": { "path": "/tmp/.env" },
+                "cwd": "/",
+                "conversation_id": "doctor",
+            }),
+        ],
     };
-    for (args, input) in probes {
-        let mut child = Command::new(program)
-            .args(args)
-            // Keeps the test out of the real log.
-            .env("DIFFGUARD_NO_LOG", "1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| format!("{program} does not start: {e}"))?;
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(input.to_string().as_bytes()).map_err(|e| e.to_string())?;
-        }
-        let output = wait_with_timeout(child, program, Duration::from_secs(5))?;
+    for input in probes {
+        let output = run_hook_probe(program, args, input.to_string().as_bytes(), timeout)?;
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
         let blocked = match agent {
             AgentTarget::Claude | AgentTarget::Codex => {
@@ -444,7 +446,38 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
             ));
         }
     }
+    // Verify fail-closed behavior on malformed JSON input.
+    let malformed = run_hook_probe(program, args, b"{not valid json", timeout)?;
+    let malformed_reply: Value = serde_json::from_slice(&malformed.stdout).unwrap_or(Value::Null);
+    let failed_closed = !malformed.status.success()
+        || malformed_reply["decision"] == "deny"
+        || malformed_reply["permission"] == "deny"
+        || malformed_reply["hookSpecificOutput"]["permissionDecision"] == "deny";
+    if !failed_closed {
+        return Err("it did not fail closed on malformed input".into());
+    }
     Ok(())
+}
+
+fn run_hook_probe(
+    program: &str,
+    args: &[&str],
+    payload: &[u8],
+    timeout: Duration,
+) -> std::result::Result<std::process::Output, String> {
+    let mut child = Command::new(program)
+        .args(args)
+        // Keeps the test out of the real log.
+        .env("DIFFGUARD_NO_LOG", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("{program} does not start: {e}"))?;
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload);
+    }
+    wait_with_timeout(child, program, timeout)
 }
 
 fn wait_with_timeout(
