@@ -173,9 +173,7 @@ fn decide_all(
     let mut reasons = Vec::new();
     for action in actions {
         let d = decide(action, ctx, rules);
-        if d.verdict > verdict {
-            verdict = d.verdict;
-        }
+        verdict = verdict.max(d.verdict);
         reasons.extend(d.reasons);
     }
     Decision { verdict, reasons }
