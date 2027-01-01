@@ -326,6 +326,10 @@ impl<'c> Shell<'c> {
         self.add(Kind::UnseenCode, path);
         let Some(code) = self.script(path) else { return };
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        if code.len() > MAX_CODE {
+            self.add(Kind::Opaque, format!("{} is too large to check", paths::show(&name)));
+            return;
+        }
         let shebang = code.lines().next().filter(|l| l.starts_with("#!")).unwrap_or("");
         let other_language = !shebang.is_empty() && !shebang.contains("sh");
         let before = self.effects.len();
@@ -1128,5 +1132,13 @@ mod tests {
             t.effects.iter().any(|e| e.kind == Kind::InfraDestroy
                 && e.detail.contains("Taskfile.yml target destroy"))
         );
+
+        // Oversized script preserves an Opaque warning instead of dropping it.
+        let huge = "echo a\n".repeat(MAX_CODE / 6 + 10);
+        let reader_huge = |p: &str| (p == "/home/u/app/big.sh").then(|| huge.clone());
+        let mut ctx_huge = Context::new("/home/u/app", "/home/u/app", "/home/u");
+        ctx_huge.read_script = &reader_huge;
+        let big_res = analyze("./big.sh", &ctx_huge);
+        assert!(big_res.effects.iter().any(|e| e.kind == Kind::Opaque));
     }
 }

@@ -27,6 +27,13 @@ pub fn run(opts: AllowOptions) -> Result<()> {
     if opts.rule.is_none() && (!opts.paths.is_empty() || !opts.commands.is_empty()) {
         return Err("`--path` and `--command` require `--rule <RULE>`".into());
     }
+    if opts.rule.as_deref().is_some_and(|r| r.trim().is_empty())
+        || opts.paths.iter().any(|p| p.trim().is_empty())
+        || opts.commands.iter().any(|c| c.trim().is_empty())
+        || opts.trust.iter().any(|t| t.trim().is_empty())
+    {
+        return Err("allow/trust entries must not be empty".into());
+    }
 
     let home = home()?;
     let path = rules_path(&home);

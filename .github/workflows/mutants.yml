@@ -31,7 +31,7 @@ jobs:
         run: |
           set -euo pipefail
           BASE_REF="${{ github.base_ref || 'main' }}"
-          git fetch origin "$BASE_REF" --depth=1
+          git fetch origin "$BASE_REF"
           git diff "origin/${BASE_REF}...HEAD" -- 'crates/**/src/*.rs' > pr.diff
           if [ -s pr.diff ]; then
             echo "has_diff=true" >> "$GITHUB_OUTPUT"
