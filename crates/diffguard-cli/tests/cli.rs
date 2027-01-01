@@ -1669,4 +1669,65 @@ fn security_boundaries_subdirectories_symlinks_dangling_policy_and_project_docto
     assert!(!doc.status.success());
     assert!(stdout(&doc).contains("refused to run untrusted project hook binary"));
     assert!(!marker.exists(), "untrusted project binary must never be executed by doctor");
+
+    // 5. A project opened via a symlinked directory still allows deleting an ordinary
+    //    file inside that project (Cursor preToolUse stays silent), while a symlink
+    //    inside it pointing to /etc/passwd is still blocked.
+    let real_proj = h.join("real-proj");
+    fs::create_dir_all(&real_proj).unwrap();
+    write(&real_proj.join("notes.txt"), "ok");
+    let linked_proj = h.join("linked-proj");
+    symlink(&real_proj, &linked_proj).unwrap();
+
+    let mut del_ok = command(h)
+        .args(["check", "--agent", "cursor"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let del_payload = json!({
+        "hook_event_name": "preToolUse",
+        "tool_name": "Delete",
+        "tool_input": { "path": linked_proj.join("notes.txt") },
+        "cwd": linked_proj,
+        "workspace_roots": [linked_proj],
+        "conversation_id": "c-sym"
+    });
+    del_ok.stdin.take().unwrap().write_all(del_payload.to_string().as_bytes()).unwrap();
+    let del_out = del_ok.wait_with_output().unwrap();
+    assert!(del_out.status.success());
+    assert!(del_out.stdout.is_empty(), "expected silent, got {}", stdout(&del_out));
+
+    // 6. Path allowance for reading a specific secret file works (`ReadSecret` carries target).
+    let secret = real_proj.join(".env");
+    write(&secret, "SECRET=1");
+    write(
+        &h.join(".config/diffguard/rules.toml"),
+        &format!("[[allow]]\nrule = \"read_secret\"\npaths = [\"{}\"]\n", secret.display()),
+    );
+    let explained = command(h)
+        .current_dir(&real_proj)
+        .args(["explain", "--read", secret.to_str().unwrap(), "--json"])
+        .output()
+        .unwrap();
+    assert!(explained.status.success());
+    let v: Value = serde_json::from_slice(&explained.stdout).unwrap();
+    assert_eq!(v["your_rules"], "silent");
+
+    // 7. `diffguard allow` rejects empty values with a clear error.
+    for args in [
+        &["allow", "--trust", ""][..],
+        &["allow", "--rule", "", "--path", "/srv/**"][..],
+        &["allow", "--rule", "delete_outside", "--path", ""][..],
+        &["allow", "--rule", "force_push", "--command", ""][..],
+    ] {
+        let out = run(h, args);
+        assert!(!out.status.success(), "expected failure for {args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("allow/trust entries must not be empty"),
+            "unexpected stderr for {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

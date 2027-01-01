@@ -326,6 +326,10 @@ impl<'c> Shell<'c> {
         self.add(Kind::UnseenCode, path);
         let Some(code) = self.script(path) else { return };
         let name = path.rsplit('/').next().unwrap_or(path).to_string();
+        if code.len() > MAX_CODE {
+            self.add(Kind::Opaque, format!("{} is too large to check", paths::show(&name)));
+            return;
+        }
         let shebang = code.lines().next().filter(|l| l.starts_with("#!")).unwrap_or("");
         let other_language = !shebang.is_empty() && !shebang.contains("sh");
         let before = self.effects.len();
@@ -1128,5 +1132,18 @@ mod tests {
             t.effects.iter().any(|e| e.kind == Kind::InfraDestroy
                 && e.detail.contains("Taskfile.yml target destroy"))
         );
+
+        // Oversized script (> MAX_CODE) preserves an Opaque warning; exact MAX_CODE is still inspected.
+        let exact = " ".repeat(MAX_CODE);
+        let huge = " ".repeat(MAX_CODE + 1);
+        let reader_huge = |p: &str| match p {
+            "/home/u/app/exact.sh" => Some(exact.clone()),
+            "/home/u/app/big.sh" => Some(huge.clone()),
+            _ => None,
+        };
+        let mut ctx_huge = Context::new("/home/u/app", "/home/u/app", "/home/u");
+        ctx_huge.read_script = &reader_huge;
+        assert!(!analyze("./exact.sh", &ctx_huge).effects.iter().any(|e| e.kind == Kind::Opaque));
+        assert!(analyze("./big.sh", &ctx_huge).effects.iter().any(|e| e.kind == Kind::Opaque));
     }
 }

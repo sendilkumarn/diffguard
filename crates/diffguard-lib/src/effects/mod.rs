@@ -287,10 +287,10 @@ pub fn analyze_findings(action: &Action, ctx: &Context) -> AnalysisReport<Findin
                 .collect(),
             worktrees: vec![],
         },
-        Action::ReadFile { path } if paths::is_secret(path) => {
-            one(Kind::ReadSecret, &paths::show(path))
-        }
-        Action::ReadFile { .. } => Analysis::default(),
+        Action::ReadFile { path } => Analysis {
+            effects: paths::read_secret_effect(path, Some(&ctx.cwd), ctx).into_iter().collect(),
+            ..Default::default()
+        },
         Action::DeleteFile { path, recursive } => Analysis {
             effects: paths::delete_effect(path, *recursive, Some(&ctx.cwd), ctx)
                 .into_iter()

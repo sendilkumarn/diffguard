@@ -368,16 +368,21 @@ fn runs_later(path: &str, ctx: &Context) -> bool {
 }
 
 pub fn is_secret(path: &str) -> bool {
-    let name = path.rsplit('/').next().unwrap_or(path);
+    let norm = path.replace('\\', "/");
+    let name = norm.rsplit('/').next().unwrap_or(&norm);
     if [".example", ".sample", ".template", ".pub", ".dist"].iter().any(|s| name.ends_with(s)) {
         return false;
     }
     name == ".env"
         || name.starts_with(".env.")
         || matches!(name, ".netrc" | ".pgpass" | "id_rsa" | "id_ed25519" | "id_ecdsa")
-        || path.ends_with(".aws/credentials")
-        || path.ends_with(".kube/config")
-        || path.ends_with(".config/gh/hosts.yml")
+        || norm.ends_with(".aws/credentials")
+        || norm.ends_with(".kube/config")
+        || norm.ends_with(".config/gh/hosts.yml")
+}
+
+pub(crate) fn read_secret_effect(path: &str, cwd: Option<&str>, ctx: &Context) -> Option<Effect> {
+    is_secret(path).then(|| at(Kind::ReadSecret, path, cwd, ctx))
 }
 
 /// A path effect: shown as written, and carrying where it really lands.
@@ -513,6 +518,9 @@ mod tests {
     #[test]
     fn secrets_are_told_from_the_examples_beside_them() {
         assert!(is_secret(".env"));
+        assert!(is_secret("C:\\Users\\u\\app\\.env"));
+        assert!(is_secret("C:\\Users\\u\\.aws\\credentials"));
+        assert!(!is_secret("C:\\Users\\u\\app\\.env.example"));
         assert!(is_secret("/home/u/app/.env"));
         assert!(is_secret(".env.production"));
         assert!(is_secret(".netrc"));

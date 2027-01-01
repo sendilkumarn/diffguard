@@ -146,8 +146,14 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
     let home = home()?;
     let rules = load_rules(&home, Some(&project))?;
     let ctx = live_context(&cwd, &project, &home);
-    let expanded = expand_symlinks(&actions, &cwd);
-    let decision = decide_all(&expanded, &ctx, &rules);
+    let mut decision = decide_all(&actions, &ctx, &rules);
+    let canonical_actions = canonical_symlink_actions(&actions, &cwd);
+    if !canonical_actions.is_empty() {
+        let canonical_ctx = canonicalize_context(&ctx);
+        let canon_decision = decide_all(&canonical_actions, &canonical_ctx, &rules);
+        decision.verdict = decision.verdict.max(canon_decision.verdict);
+        decision.reasons.extend(canon_decision.reasons);
+    }
     let reason_text = reason(&decision);
 
     let reply = match resolved {
@@ -172,12 +178,11 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
     Ok(())
 }
 
-/// For live file actions, also evaluate the canonicalized symlink target when
-/// it resolves to a different path on disk (e.g. a project file linked to `/etc/passwd`).
-fn expand_symlinks(actions: &[Action], cwd: &str) -> Vec<Action> {
-    let mut out = Vec::with_capacity(actions.len());
+/// For live file actions, collect canonicalized symlink targets when they
+/// resolve to a different path on disk (e.g. a project file linked to `/etc/passwd`).
+fn canonical_symlink_actions(actions: &[Action], cwd: &str) -> Vec<Action> {
+    let mut out = Vec::new();
     for action in actions {
-        out.push(action.clone());
         let resolved = match action {
             Action::WriteFile { path, content } => resolve_on_disk(path, cwd)
                 .map(|p| Action::WriteFile { path: p, content: content.clone() }),
@@ -194,6 +199,21 @@ fn expand_symlinks(actions: &[Action], cwd: &str) -> Vec<Action> {
             out.push(extra);
         }
     }
+    out
+}
+
+/// Canonicalize context roots so a project opened through a symlinked directory
+/// still recognizes its own canonicalized files as inside the project.
+fn canonicalize_context<'a>(ctx: &diffguard::Context<'a>) -> diffguard::Context<'a> {
+    let canon = |p: &str| {
+        std::fs::canonicalize(p)
+            .map(|c| c.to_string_lossy().into_owned())
+            .unwrap_or_else(|_| p.to_string())
+    };
+    let mut out =
+        diffguard::Context::new(&canon(&ctx.cwd), &canon(&ctx.project), &canon(&ctx.home));
+    out.worktrees = ctx.worktrees.iter().map(|w| canon(w)).collect();
+    out.read_script = ctx.read_script;
     out
 }
 
@@ -283,7 +303,7 @@ mod tests {
             Action::WriteFile { path: "link.txt".into(), content: Some("x".into()) },
             Action::DeleteFile { path: "link.txt".into(), recursive: true },
         ];
-        let expanded = expand_symlinks(&actions, cwd);
+        let expanded = canonical_symlink_actions(&actions, cwd);
         assert!(expanded.contains(&Action::ReadFile { path: canon.clone() }));
         assert!(
             expanded

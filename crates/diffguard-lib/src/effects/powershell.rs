@@ -31,7 +31,7 @@ pub(super) fn inspect_cli(sh: &mut Shell, args: &[&str]) {
     let mut inline: Option<String> = None;
     while i < args.len() {
         let lower = args[i].to_ascii_lowercase();
-        if matches!(lower.as_str(), "-encodedcommand" | "-enc" | "-ec" | "-e") {
+        if is_encoded_flag(&lower) {
             sh.add(Kind::Opaque, "encoded PowerShell command");
             return;
         }
@@ -127,9 +127,7 @@ fn inspect_cmd(
 ) {
     // Check encoded command flags on nested powershell invocations.
     if matches!(cmd, "pwsh" | "powershell" | "powershell.exe")
-        && args
-            .iter()
-            .any(|a| matches!(a.to_ascii_lowercase().as_str(), "-encodedcommand" | "-enc" | "-ec"))
+        && args.iter().any(|a| is_encoded_flag(&a.to_ascii_lowercase()))
     {
         effects.push(Effect::new(Kind::Opaque, "encoded PowerShell command").into());
         return;
@@ -265,6 +263,11 @@ fn inspect_cmd(
     }
 }
 
+fn is_encoded_flag(lower: &str) -> bool {
+    lower == "-ec"
+        || (lower.starts_with("-e") && lower.len() >= 2 && "-encodedcommand".starts_with(lower))
+}
+
 fn is_iex(cmd: &str) -> bool {
     matches!(cmd, "iex" | "invoke-expression")
 }
@@ -294,7 +297,12 @@ fn is_windows_critical(path: &str) -> bool {
 
 fn normalize_ps_path(raw: &str, ctx: &Context) -> String {
     let s = raw.trim_matches(['"', '\'']).replace('\\', "/");
-    if let Some(rest) = s.strip_prefix("$env:USERPROFILE").or_else(|| s.strip_prefix("$HOME")) {
+    let lower = s.to_ascii_lowercase();
+    if let Some(rest) = lower
+        .strip_prefix("$env:userprofile")
+        .map(|_| &s["$env:userprofile".len()..])
+        .or_else(|| lower.strip_prefix("$home").map(|_| &s["$home".len()..]))
+    {
         return format!("{}{rest}", ctx.home);
     }
     s
@@ -313,26 +321,27 @@ fn ps_option<'a>(args: &[&'a str], names: &[&str]) -> Option<&'a str> {
 
 fn ps_operands<'a>(args: &[&'a str], valued_flags: &[&str]) -> Vec<&'a str> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let lower = args[i].to_ascii_lowercase();
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        let lower = arg.to_ascii_lowercase();
         if matches!(lower.as_str(), "-path" | "-literalpath" | "-destination" | "-filepath") {
-            if let Some(&val) = args.get(i + 1) {
+            if let Some(val) = iter.next() {
                 out.push(val);
             }
-            i += 2;
             continue;
         }
         if valued_flags.contains(&lower.as_str()) {
-            i += 2;
+            let _ = iter.next();
             continue;
         }
-        if args[i].starts_with('-') {
-            i += 1;
-            continue;
+        if let Some((k, v)) = lower.split_once(':')
+            && matches!(k, "-path" | "-literalpath" | "-destination" | "-filepath")
+            && !v.is_empty()
+        {
+            out.push(&arg[k.len() + 1..]);
+        } else if !arg.starts_with('-') {
+            out.push(arg);
         }
-        out.push(args[i]);
-        i += 1;
     }
     out
 }
@@ -554,5 +563,17 @@ mod tests {
         .map(|e| e.kind)
         .collect();
         assert!(enc.contains(&Kind::Opaque));
+
+        // Colon-syntax -Path:, case-insensitive $env:userprofile/$home, and -en/-e prefixes.
+        assert!(
+            ps_kinds("Remove-Item -Recurse -Force -Path:C:\\Windows")
+                .contains(&Kind::DeleteCritical)
+        );
+        assert!(ps_kinds("Get-Content $env:userprofile\\.ssh\\id_rsa").contains(&Kind::ReadSecret));
+        assert!(ps_kinds("Get-Content $home\\.env").contains(&Kind::ReadSecret));
+        assert!(ps_kinds("pwsh -en ZWNobyBoaQ==").contains(&Kind::Opaque));
+        assert!(ps_kinds("pwsh -e ZWNobyBoaQ==").contains(&Kind::Opaque));
+        assert!(!ps_kinds("pwsh -NoProfile").contains(&Kind::Opaque));
+        assert!(!is_encoded_flag("-executionpolicy"));
     }
 }
