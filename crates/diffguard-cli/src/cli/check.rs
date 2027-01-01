@@ -114,15 +114,20 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
         AgentTarget::Gemini => {
             let input: gemini::HookInput =
                 serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
-            let Some(action) = gemini::action_from_tool(&input.tool_name, &input.tool_input) else {
+            let actions = gemini::actions_from_tool(&input.tool_name, &input.tool_input);
+            if actions.is_empty() {
                 return Ok(());
-            };
+            }
+            let cwd = gemini::command_cwd(&input.tool_name, &input.tool_input, &input.cwd);
             let project = find_project_root(&input.cwd);
-            (vec![action], input.cwd, project, input.session_id)
+            (actions, cwd, project, input.session_id)
         }
         AgentTarget::Cursor => {
             let input: cursor::HookInput =
                 serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            if input.tool_name.is_empty() && input.command.is_none() {
+                return Err("Unexpected input: missing tool_name and command".into());
+            }
             cursor_supports_ask = input.supports_ask();
             let Some(action) = input.action() else {
                 return Ok(());

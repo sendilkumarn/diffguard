@@ -192,6 +192,39 @@ fn read_session(
         let date: String = entry["timestamp"].as_str().unwrap_or("").chars().take(10).collect();
         let session =
             entry["conversation_id"].as_str().filter(|s| !s.is_empty()).unwrap_or(&default_session);
+
+        // Cursor transcripts often store tool calls inside `message.content[]`
+        // (same shape as Claude Code `tool_use` blocks).
+        if let Some(items) = entry.pointer("/message/content").and_then(Value::as_array) {
+            for item in items {
+                if item["type"].as_str() != Some("tool_use") {
+                    continue;
+                }
+                let id = item["id"].as_str().unwrap_or("");
+                if !id.is_empty() && !seen.insert((session.to_string(), id.to_string())) {
+                    continue;
+                }
+                let Some(name) = item["name"].as_str() else {
+                    continue;
+                };
+                let raw_input = &item["input"];
+                let decoded = decode_input(raw_input);
+                if let Some(action) = action_from_tool(name, decoded.as_ref().unwrap_or(raw_input))
+                {
+                    history.actions.push(Recorded {
+                        action,
+                        cwd: cwd.clone(),
+                        project: project.clone(),
+                        date: date.clone(),
+                        session: session.to_string(),
+                    });
+                } else {
+                    ends.push(history.actions.len());
+                }
+            }
+            continue;
+        }
+
         let id = entry["id"].as_str().unwrap_or("");
         if !id.is_empty() && !seen.insert((session.to_string(), id.to_string())) {
             continue;
@@ -355,6 +388,8 @@ mod tests {
                 r#"{"id":"1","conversation_id":"c1","workspace_roots":["/proj"],"timestamp":"2026-06-01","tool_name":"Shell","tool_input":{"command":"ls"}}"#,
                 "\n",
                 r#"{"id":"2","conversation_id":"c1","cwd":"/proj","timestamp":"2026-06-01","command":"pwd"}"#,
+                "\n",
+                r#"{"conversation_id":"c1","cwd":"/proj","timestamp":"2026-06-01","message":{"content":[{"type":"tool_use","id":"3","name":"Shell","input":{"command":"rm -rf /"}},{"type":"tool_use","id":"3","name":"Shell","input":{"command":"rm -rf /"}},{"type":"tool_use","id":"4","name":"Read","input":{"path":"/proj/.env"}}]}}"#,
                 "\n"
             ),
         )
@@ -363,13 +398,15 @@ mod tests {
         let (history, _) = read_history_segments(&dir).unwrap();
         assert_eq!(history.files, 1);
         assert_eq!(history.unreadable_lines, 1);
-        assert_eq!(history.actions.len(), 2);
+        assert_eq!(history.actions.len(), 4);
         assert_eq!(history.actions[0].session, "c1");
         assert_eq!(history.actions[0].project, "/proj");
         assert_eq!(history.actions[1].action, Action::Shell { command: "pwd".into() });
+        assert_eq!(history.actions[2].action, Action::Shell { command: "rm -rf /".into() });
+        assert_eq!(history.actions[3].action, Action::ReadFile { path: "/proj/.env".into() });
 
         let plain = read_history(&dir).unwrap();
-        assert_eq!(plain.actions.len(), 2);
+        assert_eq!(plain.actions.len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 }

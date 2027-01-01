@@ -19,12 +19,37 @@ pub const TOOLS: &str = "run_shell_command|write_file|replace|read_file|read_man
 pub const MATCHER: &str = "run_shell_command|write_file|replace|read_file|read_many_files|mcp_.*";
 
 /// None if this is a tool we don't judge.
+///
+/// For `read_many_files`, prefer [`actions_from_tool`] so every listed path is
+/// evaluated.
 pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
+    actions_from_tool(name, input).into_iter().next()
+}
+
+/// Every action implied by a Gemini CLI tool call. Empty if we don't judge it.
+pub fn actions_from_tool(name: &str, input: &Value) -> Vec<Action> {
     if name.starts_with("mcp_") {
-        return super::mcp::action_from_tool(name, input);
+        return super::mcp::action_from_tool(name, input).into_iter().collect();
     }
     if !TOOLS.split('|').any(|t| t == name) {
-        return None;
+        return Vec::new();
+    }
+    if name == "read_many_files" {
+        let paths: Vec<Action> = input
+            .get("include")
+            .or_else(|| input.get("paths"))
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .filter(|p| !p.is_empty())
+            .map(|p| Action::ReadFile { path: p.to_string() })
+            .collect();
+        return if paths.is_empty() {
+            vec![Action::Unreadable { what: "read_many_files call we can't read".into() }]
+        } else {
+            paths
+        };
     }
     let field = |keys: &[&str]| {
         keys.iter().find_map(|k| input.get(*k).and_then(Value::as_str)).map(str::to_string)
@@ -39,21 +64,28 @@ pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
         "read_file" => {
             field(&["file_path", "absolute_path", "path"]).map(|path| Action::ReadFile { path })
         }
-        "read_many_files" => input
-            .get("paths")
-            .and_then(Value::as_array)
-            .and_then(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .find(|p| crate::effects::is_secret(p))
-                    .or_else(|| arr.first().and_then(Value::as_str))
-            })
-            .map(|path| Action::ReadFile { path: path.to_string() }),
         _ => None,
     };
-    Some(
+    vec![
         action.unwrap_or_else(|| Action::Unreadable { what: format!("{name} call we can't read") }),
-    )
+    ]
+}
+
+/// Effective working directory for a Gemini CLI tool call, honoring
+/// `run_shell_command`'s `dir_path` parameter when present.
+pub fn command_cwd(name: &str, input: &Value, default_cwd: &str) -> String {
+    if name != "run_shell_command" {
+        return default_cwd.to_string();
+    }
+    let Some(dir) = input.get("dir_path").and_then(Value::as_str).filter(|s| !s.is_empty()) else {
+        return default_cwd.to_string();
+    };
+    let p = Path::new(dir);
+    if p.is_absolute() || default_cwd.is_empty() {
+        dir.to_string()
+    } else {
+        format!("{}/{}", default_cwd.trim_end_matches('/'), dir)
+    }
 }
 
 /// What Gemini CLI sends a `BeforeTool` hook on stdin.
@@ -119,12 +151,33 @@ fn collect(dir: &Path, files: &mut Vec<PathBuf>) -> io::Result<()> {
     Ok(())
 }
 
+/// Walk up from a Gemini session file (including nested subagent sessions)
+/// to find the `.project_root` file that Gemini CLI writes beside `chats/`.
+fn find_project_root_file(session_path: &Path) -> Option<String> {
+    for dir in session_path.parent()?.ancestors() {
+        let candidate = dir.join(".project_root");
+        let Ok(meta) = fs::symlink_metadata(&candidate) else {
+            continue;
+        };
+        if !meta.file_type().is_file() {
+            continue;
+        }
+        if let Ok(text) = fs::read_to_string(&candidate)
+            && let Some(root) = text.lines().map(str::trim).find(|l| !l.is_empty())
+        {
+            return Some(root.to_string());
+        }
+    }
+    None
+}
+
 fn read_session(
     path: &Path,
     history: &mut History,
     seen: &mut HashSet<(String, String)>,
     ends: &mut Vec<usize>,
 ) -> io::Result<()> {
+    let project_from_file = find_project_root_file(path).unwrap_or_default();
     if path.extension().is_some_and(|e| e == "json") {
         let text = fs::read_to_string(path)?;
         let Ok(doc) = serde_json::from_str::<Value>(&text) else {
@@ -136,22 +189,26 @@ fn read_session(
             .as_str()
             .filter(|s| !s.is_empty())
             .map_or_else(|| path.to_string_lossy().into_owned(), str::to_string);
-        let cwd = doc["cwd"].as_str().unwrap_or("").to_string();
+        let cwd = doc["cwd"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map_or_else(|| project_from_file.clone(), str::to_string);
+        let project = if project_from_file.is_empty() { cwd.clone() } else { project_from_file };
         if let Some(messages) = doc["messages"].as_array() {
             for msg in messages {
                 let date: String =
                     msg["timestamp"].as_str().unwrap_or("").chars().take(10).collect();
                 let Some(calls) = msg["toolCalls"].as_array() else { continue };
                 for call in calls {
-                    record_call(call, &cwd, &cwd, &date, &session, history, seen, ends);
+                    record_call(call, &cwd, &project, &date, &session, history, seen, ends);
                 }
             }
         }
         return Ok(());
     }
 
-    let mut project = String::new();
-    let mut current_cwd = String::new();
+    let mut project = project_from_file.clone();
+    let mut current_cwd = project_from_file;
     let mut session = path.to_string_lossy().into_owned();
     for line in BufReader::new(File::open(path)?).split(b'\n') {
         let line = line?;
@@ -214,16 +271,20 @@ fn record_call(
     }
     let name = call["name"].as_str().unwrap_or("");
     let args = call.get("args").unwrap_or(&Value::Null);
-    if let Some(action) = action_from_tool(name, args) {
-        history.actions.push(Recorded {
-            action,
-            cwd: cwd.to_string(),
-            project: project.to_string(),
-            date: date.to_string(),
-            session: session.to_string(),
-        });
-    } else {
+    let call_cwd = command_cwd(name, args, cwd);
+    let actions = actions_from_tool(name, args);
+    if actions.is_empty() {
         ends.push(history.actions.len());
+    } else {
+        for action in actions {
+            history.actions.push(Recorded {
+                action,
+                cwd: call_cwd.clone(),
+                project: project.to_string(),
+                date: date.to_string(),
+                session: session.to_string(),
+            });
+        }
     }
 }
 
@@ -256,9 +317,25 @@ mod tests {
             Some(Action::ReadFile { path: "/a/.env".into() })
         );
         assert_eq!(
-            action_from_tool("read_many_files", &json!({"paths": ["README.md", ".env"]})),
-            Some(Action::ReadFile { path: ".env".into() })
+            actions_from_tool("read_many_files", &json!({"include": ["README.md", ".env"]})),
+            vec![
+                Action::ReadFile { path: "README.md".into() },
+                Action::ReadFile { path: ".env".into() },
+            ]
         );
+        assert_eq!(
+            actions_from_tool("read_many_files", &json!({"paths": ["a.txt"]})),
+            vec![Action::ReadFile { path: "a.txt".into() }]
+        );
+        assert_eq!(
+            command_cwd("run_shell_command", &json!({"command": "ls", "dir_path": "/etc"}), "/app"),
+            "/etc"
+        );
+        assert_eq!(
+            command_cwd("run_shell_command", &json!({"command": "ls", "dir_path": "sub"}), "/app"),
+            "/app/sub"
+        );
+        assert_eq!(command_cwd("read_file", &json!({"dir_path": "/etc"}), "/app"), "/app");
         assert_eq!(
             action_from_tool("mcp_shell_run_command", &json!({"command": "id"})),
             Some(Action::Shell { command: "id".into() })
@@ -331,6 +408,68 @@ mod tests {
 
         let plain = read_history(&dir).unwrap();
         assert_eq!(plain.actions.len(), 4);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolves_project_root_file_for_json_jsonl_and_subagent_sessions() {
+        let dir =
+            std::env::temp_dir().join(format!("diffguard-gemini-root-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let proj_dir = dir.join("proj-slug");
+        let chats = proj_dir.join("chats");
+        let subagent = chats.join("subagents/sub-1");
+        fs::create_dir_all(&subagent).unwrap();
+        fs::write(proj_dir.join(".project_root"), "/work/myproj\n").unwrap();
+        fs::write(
+            chats.join("session-1.jsonl"),
+            concat!(
+                "{\"type\":\"session_metadata\",\"sessionId\":\"s-jsonl\"}\n",
+                "{\"type\":\"gemini\",\"timestamp\":\"2026-06-02\",\"toolCalls\":[{\"id\":\"1\",\"name\":\"run_shell_command\",\"args\":{\"command\":\"rm -rf build\"}},{\"id\":\"2\",\"name\":\"run_shell_command\",\"args\":{\"command\":\"rm -rf /work/myproj\"}}]}\n"
+            ),
+        )
+        .unwrap();
+        fs::write(
+            subagent.join("session-sub.json"),
+            r#"{"sessionId":"s-sub","cwd":"","messages":[{"timestamp":"2026-06-02","toolCalls":[{"id":"3","name":"run_shell_command","args":{"command":"rm -rf build","dir_path":"/etc"}},{"id":"4","name":"run_shell_command","args":{"command":"rm -rf build"}}]}]}"#,
+        )
+        .unwrap();
+
+        let history = read_history(&dir).unwrap();
+        assert_eq!(history.actions.len(), 4);
+        let rules = crate::Rules::default();
+        // `rm -rf build` inside `/work/myproj` is silent (build output in project).
+        let build_del = &history.actions[0];
+        assert_eq!(build_del.project, "/work/myproj");
+        assert_eq!(build_del.cwd, "/work/myproj");
+        let d_build = crate::decide(
+            &build_del.action,
+            &crate::Context::new(&build_del.cwd, &build_del.project, "/home/u"),
+            &rules,
+        );
+        assert_eq!(d_build.verdict, Verdict::Silent);
+
+        // Deleting the project root itself is DeleteCritical (Block).
+        let root_del = &history.actions[1];
+        let d_root = crate::decide(
+            &root_del.action,
+            &crate::Context::new(&root_del.cwd, &root_del.project, "/home/u"),
+            &rules,
+        );
+        assert_eq!(d_root.verdict, Verdict::Block);
+
+        // Subagent session inherits `.project_root` (even when `cwd: ""`) and honors per-command `dir_path: /etc`.
+        let sub_del = &history.actions[2];
+        assert_eq!(sub_del.project, "/work/myproj");
+        assert_eq!(sub_del.cwd, "/etc");
+        let d_sub = crate::decide(
+            &sub_del.action,
+            &crate::Context::new(&sub_del.cwd, &sub_del.project, "/home/u"),
+            &rules,
+        );
+        assert_eq!(d_sub.verdict, Verdict::Block);
+        assert_eq!(history.actions[3].cwd, "/work/myproj");
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

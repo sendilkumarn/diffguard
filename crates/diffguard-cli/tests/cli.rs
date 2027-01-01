@@ -1416,7 +1416,8 @@ fn cursor_and_gemini_check_init_doctor_scan_and_uninstall() {
     assert!(!doc_uninstalled.status.success());
     assert!(!stdout(&doc_uninstalled).contains("differs from the current hook configuration"));
 
-    // Gemini CLI recognizes single-underscore mcp_<server>_<tool> names.
+    // Gemini CLI recognizes single-underscore mcp_<server>_<tool> names,
+    // per-command dir_path, and read_many_files `include` lists.
     let gemini_mcp = run_check(
         "gemini",
         json!({
@@ -1427,6 +1428,60 @@ fn cursor_and_gemini_check_init_doctor_scan_and_uninstall() {
         }),
     );
     assert_eq!(gemini_mcp["decision"], "ask");
+
+    let gemini_dir_path = run_check(
+        "gemini",
+        json!({
+            "tool_name": "run_shell_command",
+            "tool_input": { "command": "rm -rf build", "dir_path": "/etc" },
+            "cwd": cwd,
+            "session_id": "g1"
+        }),
+    );
+    assert_eq!(gemini_dir_path["decision"], "deny");
+
+    let gemini_include = run_check(
+        "gemini",
+        json!({
+            "tool_name": "read_many_files",
+            "tool_input": { "include": ["README.md", format!("{cwd}/.env")] },
+            "cwd": cwd,
+            "session_id": "g1"
+        }),
+    );
+    assert_eq!(gemini_include["decision"], "ask");
+
+    // Empty Cursor hook input fails closed instead of exiting 0 silently.
+    let mut empty_cursor = command(h)
+        .args(["check", "--agent", "cursor"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    empty_cursor.stdin.take().unwrap().write_all(b"{}").unwrap();
+    let empty_out = empty_cursor.wait_with_output().unwrap();
+    assert_eq!(empty_out.status.code(), Some(2));
+
+    // Cursor scan reads tool_use blocks inside message.content[].
+    write(
+        &h.join(".cursor/projects/p1/transcript.jsonl"),
+        &json!({
+            "conversation_id": "cur-1",
+            "cwd": cwd,
+            "timestamp": "2026-12-30T10:00:00Z",
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Shell",
+                    "input": { "command": "rm -rf /" }
+                }]
+            }
+        })
+        .to_string(),
+    );
+    assert!(!run(h, &["scan", "--agent", "cursor", "--fail-on", "block"]).status.success());
 
     // Gemini CLI scan reads JSONL sessions with toolCalls arrays.
     let gemini_jsonl = [
@@ -1448,6 +1503,21 @@ fn cursor_and_gemini_check_init_doctor_scan_and_uninstall() {
 
     assert!(run(h, &["init", "--agent", "gemini"]).status.success());
     assert!(run(h, &["doctor", "--agent", "gemini"]).status.success());
+
+    // Gemini doctor flags disabled hooks in settings.json.
+    let mut gem_cfg: Value =
+        serde_json::from_str(&fs::read_to_string(h.join(".gemini/settings.json")).unwrap())
+            .unwrap();
+    gem_cfg["hooksConfig"] = json!({ "enabled": false });
+    write(&h.join(".gemini/settings.json"), &gem_cfg.to_string());
+    let gem_disabled = run(h, &["doctor", "--agent", "gemini"]);
+    assert!(!gem_disabled.status.success());
+    assert!(stdout(&gem_disabled).contains("disables Gemini CLI hooks"));
+    gem_cfg.as_object_mut().unwrap().remove("hooksConfig");
+    gem_cfg["tools"] = json!({ "enableHooks": false });
+    write(&h.join(".gemini/settings.json"), &gem_cfg.to_string());
+    assert!(!run(h, &["doctor", "--agent", "gemini"]).status.success());
+
     assert!(run(h, &["uninstall", "--agent", "gemini"]).status.success());
     assert!(!run(h, &["doctor", "--agent", "gemini"]).status.success());
 }
