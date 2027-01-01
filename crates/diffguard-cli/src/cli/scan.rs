@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use diffguard::adapters::{History, Recorded, agy, claude_code, codex};
+use diffguard::adapters::{History, Recorded, agy, claude_code, codex, cursor, gemini};
 use diffguard::effects::{AnalysisReport, Finding, analyze_findings};
 use diffguard::{Action, Context, Kind, Mode, Rules, Verdict};
 
@@ -155,6 +155,8 @@ fn load_history(
             AgentScope::Claude => claude_code::read_history_segments(&path),
             AgentScope::Codex => codex::read_history_segments(&path),
             AgentScope::Agy => agy::read_history_segments(&path),
+            AgentScope::Gemini => gemini::read_history_segments(&path),
+            AgentScope::Cursor => cursor::read_history_segments(&path),
             AgentScope::All => {
                 return Err("--path cannot be combined with --agent all".into());
             }
@@ -175,6 +177,14 @@ fn load_history(
             let p = default_history_path(AgentTarget::Agy, home);
             agy::read_history_segments(&p).map_err(|e| format!("{}: {e}", p.display()).into())
         }
+        AgentScope::Gemini => {
+            let p = default_history_path(AgentTarget::Gemini, home);
+            gemini::read_history_segments(&p).map_err(|e| format!("{}: {e}", p.display()).into())
+        }
+        AgentScope::Cursor => {
+            let p = default_history_path(AgentTarget::Cursor, home);
+            cursor::read_history_segments(&p).map_err(|e| format!("{}: {e}", p.display()).into())
+        }
         AgentScope::All => {
             let mut merged = History::default();
             let mut segments = Vec::new();
@@ -189,6 +199,8 @@ fn load_history(
                     AgentTarget::Claude => claude_code::read_history_segments(&p),
                     AgentTarget::Codex => codex::read_history_segments(&p),
                     AgentTarget::Agy => agy::read_history_segments(&p),
+                    AgentTarget::Gemini => gemini::read_history_segments(&p),
+                    AgentTarget::Cursor => cursor::read_history_segments(&p),
                 }
                 .map_err(|e| format!("{}: {e}", p.display()))?;
                 let offset = merged.actions.len();
@@ -199,7 +211,10 @@ fn load_history(
                 segments.extend(segs.into_iter().map(|s| s + offset));
             }
             if !found_any {
-                return Err("no session history found for Claude Code, Codex, or agy".into());
+                return Err(
+                    "no session history found for Claude Code, Codex, agy, Gemini CLI, or Cursor"
+                        .into(),
+                );
             }
             Ok((merged, segments))
         }
@@ -224,6 +239,8 @@ fn default_history_path(agent: AgentTarget, home: &str) -> PathBuf {
             }
             cli
         }
+        AgentTarget::Gemini => home.join(".gemini/tmp"),
+        AgentTarget::Cursor => home.join(".cursor/projects"),
     }
 }
 

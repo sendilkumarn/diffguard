@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::{env, fs};
 
 use diffguard::Mode;
-use diffguard::adapters::{agy, claude_code, codex};
+use diffguard::adapters::{agy, claude_code, codex, cursor, gemini};
 use serde_json::{Map, Value, json};
 
 use super::{AgentScope, AgentTarget, Result, home, load_rules, read_if_exists, rules_path};
@@ -198,6 +198,8 @@ fn check_agent(
                 AgentTarget::Claude => "",
                 AgentTarget::Codex => " --agent codex",
                 AgentTarget::Agy => " --agent agy",
+                AgentTarget::Gemini => " --agent gemini",
+                AgentTarget::Cursor => " --agent cursor",
             };
             if !hook_matches_current(agent, group, hook) {
                 checks.push((
@@ -232,6 +234,8 @@ fn check_agent(
             AgentTarget::Claude => "diffguard init",
             AgentTarget::Codex => "diffguard init --agent codex",
             AgentTarget::Agy => "diffguard init --agent agy",
+            AgentTarget::Gemini => "diffguard init --agent gemini",
+            AgentTarget::Cursor => "diffguard init --agent cursor",
         };
         checks.push(("fail", format!("not connected to {}; run `{hint}`", agent_label(agent))));
     }
@@ -263,6 +267,8 @@ fn agent_label(agent: AgentTarget) -> &'static str {
         AgentTarget::Claude => "Claude Code",
         AgentTarget::Codex => "Codex",
         AgentTarget::Agy => "agy",
+        AgentTarget::Gemini => "Gemini CLI",
+        AgentTarget::Cursor => "Cursor",
     }
 }
 
@@ -278,6 +284,8 @@ fn hook_matches_current(agent: AgentTarget, group: &Value, hook: &Value) -> bool
             group["matcher"] == agy::MATCHER
                 && (hook["type"].is_null() || hook["type"] == "command")
         }
+        AgentTarget::Gemini => group["matcher"] == gemini::MATCHER && hook["type"] == "command",
+        AgentTarget::Cursor => group["matcher"] == cursor::MATCHER,
     }
 }
 
@@ -285,7 +293,7 @@ fn hook_matches_current(agent: AgentTarget, group: &Value, hook: &Value) -> bool
 fn extract_program(agent: AgentTarget, raw: &str) -> &str {
     match agent {
         AgentTarget::Claude => raw,
-        AgentTarget::Codex | AgentTarget::Agy => {
+        AgentTarget::Codex | AgentTarget::Agy | AgentTarget::Gemini | AgentTarget::Cursor => {
             let trimmed = raw.trim();
             if let Some(rest) = trimmed.strip_prefix('"')
                 && let Some(end) = rest.find('"')
@@ -328,6 +336,24 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
                 }
             }),
         ),
+        AgentTarget::Gemini => (
+            &["check", "--agent", "gemini"],
+            json!({
+                "tool_name": "run_shell_command",
+                "tool_input": { "command": "rm -rf /" },
+                "cwd": "/",
+                "session_id": "doctor",
+            }),
+        ),
+        AgentTarget::Cursor => (
+            &["check", "--agent", "cursor"],
+            json!({
+                "tool_name": "Shell",
+                "tool_input": { "command": "rm -rf /" },
+                "cwd": "/",
+                "conversation_id": "doctor",
+            }),
+        ),
     };
     let mut child = Command::new(program)
         .args(args)
@@ -347,7 +373,8 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
         AgentTarget::Claude | AgentTarget::Codex => {
             reply["hookSpecificOutput"]["permissionDecision"] == "deny"
         }
-        AgentTarget::Agy => reply["decision"] == "deny",
+        AgentTarget::Agy | AgentTarget::Gemini => reply["decision"] == "deny",
+        AgentTarget::Cursor => reply["permission"] == "deny",
     };
     if blocked {
         Ok(())
@@ -418,6 +445,18 @@ fn settings_path(agent: AgentTarget, home: &str, project: bool) -> Result<PathBu
                 return Ok(env::current_dir()?.join(".agents/hooks.json"));
             }
             Ok(Path::new(home).join(".gemini/config/hooks.json"))
+        }
+        AgentTarget::Gemini => {
+            if project {
+                return Ok(env::current_dir()?.join(".gemini/settings.json"));
+            }
+            Ok(Path::new(home).join(".gemini/settings.json"))
+        }
+        AgentTarget::Cursor => {
+            if project {
+                return Ok(env::current_dir()?.join(".cursor/hooks.json"));
+            }
+            Ok(Path::new(home).join(".cursor/hooks.json"))
         }
     }
 }
@@ -521,6 +560,44 @@ fn add_hook(
                     }],
                 }));
         }
+        AgentTarget::Gemini => {
+            let hooks = settings
+                .as_object_mut()
+                .ok_or("settings are not an object")?
+                .entry("hooks")
+                .or_insert_with(|| json!({}));
+            hooks
+                .as_object_mut()
+                .ok_or("`hooks` is not an object")?
+                .entry("BeforeTool")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("`hooks.BeforeTool` is not a list")?
+                .push(json!({
+                    "matcher": gemini::MATCHER,
+                    "hooks": [{
+                        "type": "command",
+                        "command": format_shell_command(exe, "gemini"),
+                        "timeout": 10000,
+                    }],
+                }));
+        }
+        AgentTarget::Cursor => {
+            let root = settings.as_object_mut().ok_or("hooks.json is not an object")?;
+            root.entry("version").or_insert_with(|| json!(1));
+            let hooks = root.entry("hooks").or_insert_with(|| json!({}));
+            hooks
+                .as_object_mut()
+                .ok_or("`hooks` is not an object")?
+                .entry("preToolUse")
+                .or_insert_with(|| json!([]))
+                .as_array_mut()
+                .ok_or("`hooks.preToolUse` is not a list")?
+                .push(json!({
+                    "matcher": cursor::MATCHER,
+                    "command": format_shell_command(exe, "cursor"),
+                }));
+        }
     }
     Ok(())
 }
@@ -535,19 +612,29 @@ fn is_ours(agent: AgentTarget, hook: &Value) -> bool {
             hook["args"] == json!(["check"])
                 && hook["command"].as_str().is_some_and(is_diffguard_bin)
         }
-        AgentTarget::Codex => hook["command"].as_str().is_some_and(|cmd| {
-            is_diffguard_bin(extract_program(agent, cmd)) && cmd.contains("check")
-        }),
-        AgentTarget::Agy => hook["command"].as_str().is_some_and(|cmd| {
-            is_diffguard_bin(extract_program(agent, cmd)) && cmd.contains("check")
-        }),
+        AgentTarget::Codex | AgentTarget::Agy | AgentTarget::Gemini | AgentTarget::Cursor => {
+            hook["command"].as_str().is_some_and(|cmd| {
+                is_diffguard_bin(extract_program(agent, cmd)) && cmd.contains("check")
+            })
+        }
     }
 }
 
 fn our_hooks(agent: AgentTarget, settings: &Value) -> Vec<(&Value, &Value)> {
+    if agent == AgentTarget::Cursor {
+        return settings["hooks"]["preToolUse"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|h| is_ours(agent, h))
+            .map(|h| (h, h))
+            .collect();
+    }
     let groups = match agent {
         AgentTarget::Claude | AgentTarget::Codex => settings["hooks"]["PreToolUse"].as_array(),
         AgentTarget::Agy => settings["diffguard"]["PreToolUse"].as_array(),
+        AgentTarget::Gemini => settings["hooks"]["BeforeTool"].as_array(),
+        AgentTarget::Cursor => unreachable!(),
     };
     groups
         .into_iter()
@@ -569,8 +656,9 @@ fn remove_hook(agent: AgentTarget, settings: &mut Value) -> bool {
         return false;
     }
     match agent {
-        AgentTarget::Claude | AgentTarget::Codex => {
-            let Some(groups) = settings["hooks"]["PreToolUse"].as_array_mut() else {
+        AgentTarget::Claude | AgentTarget::Codex | AgentTarget::Gemini => {
+            let key = if agent == AgentTarget::Gemini { "BeforeTool" } else { "PreToolUse" };
+            let Some(groups) = settings["hooks"][key].as_array_mut() else {
                 return false;
             };
             groups.retain_mut(|group| {
@@ -582,11 +670,30 @@ fn remove_hook(agent: AgentTarget, settings: &mut Value) -> bool {
             if groups.is_empty()
                 && let Some(hooks) = settings["hooks"].as_object_mut()
             {
-                hooks.shift_remove("PreToolUse");
+                hooks.shift_remove(key);
                 if hooks.is_empty()
                     && let Some(settings) = settings.as_object_mut()
                 {
                     settings.shift_remove("hooks");
+                }
+            }
+        }
+        AgentTarget::Cursor => {
+            let Some(entries) = settings["hooks"]["preToolUse"].as_array_mut() else {
+                return false;
+            };
+            entries.retain(|h| !is_ours(agent, h));
+            if entries.is_empty()
+                && let Some(hooks) = settings["hooks"].as_object_mut()
+            {
+                hooks.shift_remove("preToolUse");
+                if hooks.is_empty()
+                    && let Some(root) = settings.as_object_mut()
+                {
+                    root.shift_remove("hooks");
+                    if root.len() == 1 && root.get("version") == Some(&json!(1)) {
+                        root.shift_remove("version");
+                    }
                 }
             }
         }
@@ -643,7 +750,9 @@ mod tests {
 
     #[test]
     fn adding_then_removing_restores_the_original() {
-        for agent in [AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy] {
+        for agent in
+            [AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy, AgentTarget::Gemini]
+        {
             for original in [
                 json!({}),
                 json!({ "model": "opus", "hooks": { "Stop": [] } }),
@@ -656,6 +765,17 @@ mod tests {
                 assert!(remove_hook(agent, &mut settings));
                 assert_eq!(settings, original);
             }
+        }
+        for original in [
+            json!({}),
+            json!({ "version": 1, "hooks": { "afterFileEdit": [] } }),
+            json!({ "version": 1, "hooks": { "preToolUse": [{ "matcher": "Shell", "command": "mine" }] } }),
+        ] {
+            let mut settings = original.clone();
+            add_hook(AgentTarget::Cursor, &mut settings, Path::new("/bin/diffguard")).unwrap();
+            assert_eq!(our_hooks(AgentTarget::Cursor, &settings).len(), 1);
+            assert!(remove_hook(AgentTarget::Cursor, &mut settings));
+            assert_eq!(settings, original);
         }
     }
 

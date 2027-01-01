@@ -4,7 +4,7 @@ use std::io::{self, Read, Write};
 use std::panic;
 use std::process::ExitCode;
 
-use diffguard::adapters::{agy, claude_code, codex};
+use diffguard::adapters::{agy, claude_code, codex, cursor, gemini};
 use diffguard::{Decision, Verdict, decide};
 use serde_json::Value;
 
@@ -39,6 +39,20 @@ fn emit_error(agent: Option<AgentTarget>, msg: &str) -> ExitCode {
         }
         eprintln!("{msg}");
         return ExitCode::SUCCESS;
+    }
+    if agent == Some(AgentTarget::Gemini) {
+        if let Some(reply) = gemini::hook_reply(Verdict::Block, msg) {
+            let _ = writeln!(io::stdout().lock(), "{reply}");
+        }
+        eprintln!("{msg}");
+        return ExitCode::from(BLOCK);
+    }
+    if agent == Some(AgentTarget::Cursor) {
+        if let Some(reply) = cursor::hook_reply(Verdict::Block, msg) {
+            let _ = writeln!(io::stdout().lock(), "{reply}");
+        }
+        eprintln!("{msg}");
+        return ExitCode::from(BLOCK);
     }
     eprintln!("{msg}");
     ExitCode::from(BLOCK)
@@ -93,6 +107,30 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
             let cwd = if input.cwd.is_empty() { project.clone() } else { input.cwd };
             (action, cwd, project, input.conversation_id)
         }
+        AgentTarget::Gemini => {
+            let input: gemini::HookInput =
+                serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            let Some(action) = gemini::action_from_tool(&input.tool_name, &input.tool_input) else {
+                return Ok(());
+            };
+            let project = input.cwd.clone();
+            (action, input.cwd, project, input.session_id)
+        }
+        AgentTarget::Cursor => {
+            let input: cursor::HookInput =
+                serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            let Some(action) = input.action() else {
+                return Ok(());
+            };
+            let project = input
+                .workspace_roots
+                .first()
+                .filter(|p| !p.is_empty())
+                .cloned()
+                .unwrap_or_else(|| input.cwd.clone());
+            let cwd = if input.cwd.is_empty() { project.clone() } else { input.cwd };
+            (action, cwd, project, input.conversation_id)
+        }
     };
 
     let home = home()?;
@@ -104,6 +142,8 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
         AgentTarget::Claude => claude_code::hook_reply(decision.verdict, &reason_text),
         AgentTarget::Codex => codex::hook_reply(decision.verdict, &reason_text),
         AgentTarget::Agy => agy::hook_reply(decision.verdict, &reason_text),
+        AgentTarget::Gemini => gemini::hook_reply(decision.verdict, &reason_text),
+        AgentTarget::Cursor => cursor::hook_reply(decision.verdict, &reason_text),
     };
 
     if let Some(reply) = reply {
