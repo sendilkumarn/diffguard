@@ -92,8 +92,9 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
             if actions.is_empty() {
                 return Ok(());
             }
+            let cwd = codex::command_cwd(&input.tool_input, &input.cwd);
             let project = find_project_root(&input.cwd);
-            (actions, input.cwd, project, input.session_id)
+            (actions, cwd, project, input.session_id)
         }
         AgentTarget::Agy => {
             let input: agy::HookInput =
@@ -178,8 +179,9 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
     Ok(())
 }
 
-/// For live file actions, collect canonicalized symlink targets when they
-/// resolve to a different path on disk (e.g. a project file linked to `/etc/passwd`).
+/// For live actions, collect canonicalized symlink targets when they resolve
+/// to a different path on disk (including nonexistent targets under symlinked
+/// directories and path tokens in shell commands).
 fn canonical_symlink_actions(actions: &[Action], cwd: &str) -> Vec<Action> {
     let mut out = Vec::new();
     for action in actions {
@@ -191,6 +193,12 @@ fn canonical_symlink_actions(actions: &[Action], cwd: &str) -> Vec<Action> {
             }
             Action::DeleteFile { path, recursive } => resolve_on_disk(path, cwd)
                 .map(|p| Action::DeleteFile { path: p, recursive: *recursive }),
+            Action::Shell { command } => {
+                rewrite_shell_symlinks(command, cwd).map(|command| Action::Shell { command })
+            }
+            Action::PowerShell { command } => {
+                rewrite_shell_symlinks(command, cwd).map(|command| Action::PowerShell { command })
+            }
             _ => None,
         };
         if let Some(extra) = resolved
@@ -200,6 +208,44 @@ fn canonical_symlink_actions(actions: &[Action], cwd: &str) -> Vec<Action> {
         }
     }
     out
+}
+
+/// Rewrites path tokens inside a shell command that cross a symlink on disk
+/// so the analyzer also evaluates the canonical target.
+fn rewrite_shell_symlinks(command: &str, cwd: &str) -> Option<String> {
+    let mut changed = false;
+    let mut out = Vec::new();
+    for (idx, word) in command.split_whitespace().enumerate() {
+        let (prefix, rest) = split_redir_prefix(word);
+        let candidate = rest.trim_matches(['"', '\'']);
+        let is_path_like = !candidate.is_empty()
+            && !candidate.starts_with('-')
+            && (candidate.contains('/')
+                || (idx > 0 && {
+                    let p = Path::new(cwd).join(candidate);
+                    p.symlink_metadata().is_ok()
+                }));
+        if is_path_like && let Some(canon) = resolve_on_disk(candidate, cwd) {
+            changed = true;
+            if canon.contains(' ') {
+                out.push(format!("{prefix}'{}'", canon.replace('\'', "'\\''")));
+            } else {
+                out.push(format!("{prefix}{canon}"));
+            }
+            continue;
+        }
+        out.push(word.to_string());
+    }
+    changed.then(|| out.join(" "))
+}
+
+fn split_redir_prefix(word: &str) -> (&str, &str) {
+    for prefix in ["2>>", "&>>", ">>", "2>", "&>", ">", "<"] {
+        if let Some(rest) = word.strip_prefix(prefix) {
+            return (prefix, rest);
+        }
+    }
+    ("", word)
 }
 
 /// Canonicalize context roots so a project opened through a symlinked directory
@@ -220,9 +266,28 @@ fn canonicalize_context<'a>(ctx: &diffguard::Context<'a>) -> diffguard::Context<
 fn resolve_on_disk(path: &str, cwd: &str) -> Option<String> {
     let raw = Path::new(path);
     let abs: PathBuf = if raw.is_absolute() { raw.to_path_buf() } else { Path::new(cwd).join(raw) };
-    let canonical = std::fs::canonicalize(&abs).ok()?;
-    let canonical_str = canonical.to_string_lossy().into_owned();
-    (canonical_str != abs.to_string_lossy()).then_some(canonical_str)
+    if let Ok(canonical) = std::fs::canonicalize(&abs) {
+        let canonical_str = canonical.to_string_lossy().into_owned();
+        return (canonical_str != abs.to_string_lossy()).then_some(canonical_str);
+    }
+    // Nonexistent target under an existing (possibly symlinked) ancestor directory.
+    let mut tail = Vec::new();
+    let mut cur = abs.as_path();
+    while let Some(name) = cur.file_name() {
+        tail.push(name.to_os_string());
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        if let Ok(mut canonical) = std::fs::canonicalize(parent) {
+            for part in tail.into_iter().rev() {
+                canonical.push(part);
+            }
+            let canonical_str = canonical.to_string_lossy().into_owned();
+            return (canonical_str != abs.to_string_lossy()).then_some(canonical_str);
+        }
+        cur = parent;
+    }
+    None
 }
 
 fn decide_all(actions: &[Action], ctx: &diffguard::Context, rules: &diffguard::Rules) -> Decision {
@@ -310,5 +375,38 @@ mod tests {
                 .contains(&Action::WriteFile { path: canon.clone(), content: Some("x".into()) })
         );
         assert!(expanded.contains(&Action::DeleteFile { path: canon, recursive: true }));
+
+        // Nonexistent target under a symlinked directory (single and nested) resolves via ancestor.
+        let real_dir = tmp.path().join("real dir");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        let link_dir = tmp.path().join("link_dir");
+        symlink(&real_dir, &link_dir).unwrap();
+        let canon_dir = std::fs::canonicalize(&real_dir).unwrap();
+        let expected_nested = canon_dir.join("sub").join("new.txt").to_string_lossy().into_owned();
+        assert_eq!(
+            resolve_on_disk("link_dir/sub/new.txt", cwd).as_deref(),
+            Some(expected_nested.as_str())
+        );
+
+        // Shell and PowerShell symlink token rewriting (including redirection prefixes and spaces).
+        let shell_actions = vec![
+            Action::Shell { command: "echo pwn >link_dir/sub/new.txt".into() },
+            Action::PowerShell { command: "Get-Content link.txt".into() },
+        ];
+        let rewritten = canonical_symlink_actions(&shell_actions, cwd);
+        assert!(rewritten.iter().any(|a| matches!(
+            a,
+            Action::Shell { command } if command.contains(&format!(">'{expected_nested}'"))
+        )));
+        assert!(rewritten.iter().any(|a| matches!(
+            a,
+            Action::PowerShell { command } if command.contains("real.txt")
+        )));
+        // Plain command inside a symlinked cwd must not rewrite command words, flags, or empty redirections.
+        let link_cwd = link_dir.to_str().unwrap();
+        std::fs::write(real_dir.join("cmd"), "x").unwrap();
+        assert_eq!(rewrite_shell_symlinks("cmd -rf > hello", link_cwd), None);
+        assert_eq!(split_redir_prefix("2>>out.log"), ("2>>", "out.log"));
+        assert_eq!(split_redir_prefix("plain"), ("", "plain"));
     }
 }

@@ -1730,4 +1730,72 @@ fn security_boundaries_subdirectories_symlinks_dangling_policy_and_project_docto
             String::from_utf8_lossy(&out.stderr)
         );
     }
+
+    // 8. Codex live hook honors per-call `tool_input.workdir` (rm -rf build in /etc -> deny).
+    let mut codex_wd = command(h)
+        .args(["check", "--agent", "codex"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let codex_wd_payload = json!({
+        "tool_name": "shell_command",
+        "tool_input": { "command": "rm -rf build", "workdir": "/etc" },
+        "cwd": real_proj,
+        "session_id": "codex-wd"
+    });
+    codex_wd.stdin.take().unwrap().write_all(codex_wd_payload.to_string().as_bytes()).unwrap();
+    let codex_wd_out = codex_wd.wait_with_output().unwrap();
+    assert!(codex_wd_out.status.success());
+    let codex_wd_reply: Value = serde_json::from_slice(&codex_wd_out.stdout).unwrap();
+    assert_eq!(codex_wd_reply["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    // 9. Symlinked directory pointing to /etc blocks both nonexistent direct writes
+    //    and shell redirections into it.
+    let etc_link = real_proj.join("etc_link");
+    symlink("/etc", &etc_link).unwrap();
+
+    let mut direct_nonexistent = command(h)
+        .args(["check", "--agent", "claude"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let direct_payload = json!({
+        "tool_name": "Write",
+        "tool_input": { "file_path": etc_link.join("sudoers.d/diffguard_nonexistent") },
+        "cwd": real_proj,
+        "session_id": "sym-nonexistent"
+    });
+    direct_nonexistent
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(direct_payload.to_string().as_bytes())
+        .unwrap();
+    let direct_out = direct_nonexistent.wait_with_output().unwrap();
+    assert!(direct_out.status.success());
+    let direct_reply: Value = serde_json::from_slice(&direct_out.stdout).unwrap();
+    assert_eq!(direct_reply["hookSpecificOutput"]["permissionDecision"], "deny");
+
+    let mut shell_sym = command(h)
+        .args(["check", "--agent", "claude"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let shell_payload = json!({
+        "tool_name": "Bash",
+        "tool_input": { "command": "echo pwn > etc_link/sudoers.d/diffguard_nonexistent" },
+        "cwd": real_proj,
+        "session_id": "sym-shell"
+    });
+    shell_sym.stdin.take().unwrap().write_all(shell_payload.to_string().as_bytes()).unwrap();
+    let shell_out = shell_sym.wait_with_output().unwrap();
+    assert!(shell_out.status.success());
+    let shell_reply: Value = serde_json::from_slice(&shell_out.stdout).unwrap();
+    assert_eq!(shell_reply["hookSpecificOutput"]["permissionDecision"], "deny");
 }
