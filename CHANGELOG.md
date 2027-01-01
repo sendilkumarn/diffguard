@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **CI policy checks**: `diffguard validate [FILE] [--project] [--json]` validates user rules and `.diffguard.toml` project policies; `diffguard scan --fail-on ask|block` exits non-zero when findings meet or exceed the threshold.
 - **Gemini CLI & Cursor integrations**: `diffguard init`, `uninstall`, `doctor`, `check`, and `scan --agent gemini|cursor|all` now support Gemini CLI (`BeforeTool` hooks) and Cursor (`preToolUse` / `beforeShellExecution` hooks).
 - **Standalone MCP stdio proxy (`diffguard mcp-proxy -- <cmd>`)**: wraps any stdio MCP server, guards `tools/call` requests with diffguard's rules, returns JSON-RPC error `-32001` on blocked/asked calls, and forwards everything else.
 - **PowerShell analyzer**: analyzes `Action::PowerShell` and inline `pwsh` / `powershell` invocations for destructive deletes, `irm`/`iwr | iex` remote code execution, `-EncodedCommand`, persistence (`$PROFILE`, scheduled tasks), firewall/ACL changes, privilege elevation, and secret exfiltration.

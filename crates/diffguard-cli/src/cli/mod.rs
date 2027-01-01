@@ -7,6 +7,7 @@ mod ports;
 mod privacy;
 mod scan;
 mod setup;
+mod validate;
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
@@ -70,6 +71,15 @@ impl AgentScope {
     }
 }
 
+/// Minimum verdict severity that causes `diffguard scan --fail-on` to exit non-zero.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum FailOn {
+    /// Exit non-zero if any action is asked about or blocked
+    Ask,
+    /// Exit non-zero only if any action is blocked
+    Block,
+}
+
 #[derive(Parser)]
 #[command(name = "diffguard", version, about = "Catches common dangerous actions by coding agents")]
 struct Cli {
@@ -102,6 +112,20 @@ enum Command {
         /// Examples to show for each kind of risk
         #[arg(long, default_value_t = 3)]
         examples: usize,
+        /// Exit non-zero if any finding meets or exceeds this severity (ask or block)
+        #[arg(long, value_enum, conflicts_with_all = ["compare", "privacy"])]
+        fail_on: Option<FailOn>,
+    },
+    /// Validate user rules and/or project `.diffguard.toml` policy files
+    Validate {
+        /// Rules file to validate (defaults to user rules and `./.diffguard.toml` if present)
+        path: Option<PathBuf>,
+        /// Validate as a project `.diffguard.toml` policy (disallows `trust` and `[[allow]]`)
+        #[arg(long)]
+        project: bool,
+        /// Emit a single JSON report
+        #[arg(long)]
+        json: bool,
     },
     /// Show what a shell command would do and how each mode treats it. Doesn't run it.
     Explain { command: String },
@@ -173,9 +197,20 @@ pub fn run() -> ExitCode {
     let result = match Cli::parse().command {
         // Has its own error handling, because for it an error must block.
         Command::Check { agent } => return check::run(agent),
-        Command::Scan { agent, mode, path, examples, compare, privacy, json } => {
-            scan::run(agent, mode, path, examples, compare, privacy, json)
+        Command::Scan { agent, mode, path, examples, compare, privacy, json, fail_on } => {
+            let opts =
+                scan::ScanOptions { agent, mode, path, examples, compare, privacy, json, fail_on };
+            match scan::run(opts) {
+                Ok(true) => Ok(()),
+                Ok(false) => return ExitCode::FAILURE,
+                Err(e) => Err(e),
+            }
         }
+        Command::Validate { path, project, json } => match validate::run(path, project, json) {
+            Ok(true) => Ok(()),
+            Ok(false) => return ExitCode::FAILURE,
+            Err(e) => Err(e),
+        },
         Command::Explain { command } => explain(command),
         Command::Ports { all, json } => ports::run(all, json),
         Command::Init { agent, project, mode, dry_run } => {
@@ -344,8 +379,24 @@ mod tests {
     #[test]
     fn cli_parses_all_subcommands() {
         assert!(matches!(
-            Cli::try_parse_from(["diffguard", "scan", "--agent", "all", "--json"]).unwrap().command,
-            Command::Scan { agent: AgentScope::All, json: true, .. }
+            Cli::try_parse_from([
+                "diffguard",
+                "scan",
+                "--agent",
+                "all",
+                "--json",
+                "--fail-on",
+                "block"
+            ])
+            .unwrap()
+            .command,
+            Command::Scan { agent: AgentScope::All, json: true, fail_on: Some(FailOn::Block), .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "validate", ".diffguard.toml", "--json"])
+                .unwrap()
+                .command,
+            Command::Validate { path: Some(_), project: false, json: true }
         ));
         assert!(matches!(
             Cli::try_parse_from(["diffguard", "explain", "rm -rf /"]).unwrap().command,

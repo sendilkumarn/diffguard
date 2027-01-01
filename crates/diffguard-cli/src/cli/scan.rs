@@ -6,7 +6,7 @@ use diffguard::adapters::{History, Recorded, agy, claude_code, codex, cursor, ge
 use diffguard::effects::{AnalysisReport, Finding, analyze_findings};
 use diffguard::{Action, Context, Kind, Mode, Rules, Verdict};
 
-use super::{AgentScope, AgentTarget, Result, home, load_rules, word};
+use super::{AgentScope, AgentTarget, FailOn, Result, home, load_rules, word};
 use serde_json::{Value, json};
 
 /// What earlier actions in a session tell us about later ones.
@@ -16,15 +16,19 @@ struct Session {
     worktrees: Vec<String>,
 }
 
-pub fn run(
-    agent: AgentScope,
-    mode: Option<Mode>,
-    path: Option<PathBuf>,
-    examples: usize,
-    compare: Option<PathBuf>,
-    privacy: bool,
-    json: bool,
-) -> Result<()> {
+pub struct ScanOptions {
+    pub agent: AgentScope,
+    pub mode: Option<Mode>,
+    pub path: Option<PathBuf>,
+    pub examples: usize,
+    pub compare: Option<PathBuf>,
+    pub privacy: bool,
+    pub json: bool,
+    pub fail_on: Option<FailOn>,
+}
+
+pub fn run(opts: ScanOptions) -> Result<bool> {
+    let ScanOptions { agent, mode, path, examples, compare, privacy, json, fail_on } = opts;
     let home = home()?;
     let (history, segments) = load_history(agent, path, &home)?;
 
@@ -68,7 +72,7 @@ pub fn run(
             }
             writeln!(out, "Linked upload requests: {}", report.count)?;
         }
-        return Ok(());
+        return Ok(true);
     }
     let mut rules = load_rules(&home, None)?;
     if let Some(mode) = mode {
@@ -106,9 +110,10 @@ pub fn run(
         } else {
             show_changes(&mut out, changes, examples)?;
         }
-        return Ok(());
+        return Ok(true);
     }
     let found = findings(&judged, &rules);
+    let passed = !exceeds_fail_on(&found, fail_on);
     if json {
         summary["mode"] = json!(rules.mode().name());
         summary["findings"] = Value::Array(found.iter().map(|((verdict,kind),hits)| json!({
@@ -133,16 +138,25 @@ pub fn run(
                 .collect(),
         );
         writeln!(out, "{summary}")?;
-        return Ok(());
+        return Ok(passed);
     }
     if total == 0 {
-        return Ok(());
+        return Ok(passed);
     }
     modes(&mut out, &judged)?;
     show_findings(&mut out, &found, &rules, examples)?;
     ports(&mut out, &judged, examples)?;
     writeln!(out, "\nThese are actions the agent asked for. Some may have been denied or failed.")?;
-    Ok(())
+    Ok(passed)
+}
+
+fn exceeds_fail_on(found: &Findings, fail_on: Option<FailOn>) -> bool {
+    let min = match fail_on {
+        None => return false,
+        Some(FailOn::Ask) => Verdict::Ask,
+        Some(FailOn::Block) => Verdict::Block,
+    };
+    found.keys().any(|(verdict, _)| verdict.0 >= min)
 }
 
 fn load_history(

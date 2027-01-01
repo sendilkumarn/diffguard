@@ -974,3 +974,111 @@ fn agy_check_init_doctor_scan_and_uninstall() {
     assert!(run(h, &["uninstall", "--agent", "agy"]).status.success());
     assert!(!run(h, &["doctor", "--agent", "agy"]).status.success());
 }
+
+#[test]
+fn validate_checks_user_and_project_rules() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let proj = h.join("proj");
+    fs::create_dir_all(&proj).unwrap();
+
+    // Default (no files) succeeds.
+    let out = command(h).current_dir(&proj).args(["validate", "--json"]).output().unwrap();
+    assert!(out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["valid"], true);
+
+    // Valid user rules + valid project rules succeed.
+    write(
+        &h.join(".config/diffguard/rules.toml"),
+        "mode = \"balanced\"\n[[allow]]\nrule = \"delete_outside\"\npaths = [\"~/.cache/**\"]\n",
+    );
+    write(&proj.join(".diffguard.toml"), "mode = \"strict\"\n[rules]\nforce_push = \"block\"\n");
+    let out = command(h).current_dir(&proj).args(["validate"]).output().unwrap();
+    assert!(out.status.success(), "{}", stdout(&out));
+
+    // Invalid .diffguard.toml (disallowed [[allow]]) fails with non-zero exit code.
+    write(
+        &proj.join(".diffguard.toml"),
+        "[[allow]]\nrule = \"delete_outside\"\npaths = [\"/tmp/**\"]\n",
+    );
+    let out = command(h)
+        .current_dir(&proj)
+        .args(["validate", ".diffguard.toml", "--json"])
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["valid"], false);
+    assert_eq!(report["checks"][0]["kind"], "project");
+
+    // Explicit user rules file with unknown rule fails.
+    let bad = h.join("bad.toml");
+    write(&bad, "[rules]\nmade_up_rule = \"block\"\n");
+    let out = command(h).args(["validate", bad.to_str().unwrap()]).output().unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn scan_fail_on_exits_nonzero_when_threshold_is_met() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let cwd = h.join("proj").to_string_lossy().into_owned();
+
+    // Session containing only an `ask` action (`git push --force` in balanced mode).
+    let ask_only = h.join("ask-only");
+    write(
+        &ask_only.join("s1.jsonl"),
+        &json!({
+            "timestamp": "2026-12-30T10:00:00Z",
+            "cwd": cwd,
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Bash",
+                    "input": { "command": "git push --force" }
+                }]
+            }
+        })
+        .to_string(),
+    );
+
+    // Without --fail-on: succeeds.
+    assert!(run(h, &["scan", "--path", ask_only.to_str().unwrap()]).status.success());
+    // --fail-on block: succeeds because only `ask` was found.
+    assert!(
+        run(h, &["scan", "--path", ask_only.to_str().unwrap(), "--fail-on", "block"])
+            .status
+            .success()
+    );
+    // --fail-on ask: fails, and still emits valid JSON when --json is requested.
+    let out = run(h, &["scan", "--path", ask_only.to_str().unwrap(), "--fail-on", "ask", "--json"]);
+    assert!(!out.status.success());
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["actions"], 1);
+
+    // Session containing a `block` action (`rm -rf /`).
+    let with_block = h.join("with-block");
+    write(
+        &with_block.join("s2.jsonl"),
+        &json!({
+            "timestamp": "2026-12-30T10:00:00Z",
+            "cwd": cwd,
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t2",
+                    "name": "Bash",
+                    "input": { "command": "rm -rf /" }
+                }]
+            }
+        })
+        .to_string(),
+    );
+    assert!(
+        !run(h, &["scan", "--path", with_block.to_str().unwrap(), "--fail-on", "block"])
+            .status
+            .success()
+    );
+}
