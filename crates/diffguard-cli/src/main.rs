@@ -14,7 +14,13 @@ mod tests {
     fn cli_module_is_wired_up() {
         assert_eq!(
             AgentScope::All.targets(),
-            &[AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy]
+            &[
+                AgentTarget::Claude,
+                AgentTarget::Codex,
+                AgentTarget::Agy,
+                AgentTarget::Gemini,
+                AgentTarget::Cursor,
+            ]
         );
     }
 }

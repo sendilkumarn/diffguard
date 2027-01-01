@@ -27,6 +27,10 @@ pub enum AgentTarget {
     Codex,
     /// Antigravity (`agy`)
     Agy,
+    /// Gemini CLI
+    Gemini,
+    /// Cursor
+    Cursor,
 }
 
 /// Coding agent scope for commands that can target one or all agents.
@@ -38,7 +42,11 @@ pub enum AgentScope {
     Codex,
     /// Antigravity (`agy`)
     Agy,
-    /// All supported agents (Claude Code, Codex, and agy)
+    /// Gemini CLI
+    Gemini,
+    /// Cursor
+    Cursor,
+    /// All supported agents (Claude Code, Codex, agy, Gemini CLI, and Cursor)
     All,
 }
 
@@ -48,7 +56,15 @@ impl AgentScope {
             Self::Claude => &[AgentTarget::Claude],
             Self::Codex => &[AgentTarget::Codex],
             Self::Agy => &[AgentTarget::Agy],
-            Self::All => &[AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy],
+            Self::Gemini => &[AgentTarget::Gemini],
+            Self::Cursor => &[AgentTarget::Cursor],
+            Self::All => &[
+                AgentTarget::Claude,
+                AgentTarget::Codex,
+                AgentTarget::Agy,
+                AgentTarget::Gemini,
+                AgentTarget::Cursor,
+            ],
         }
     }
 }
@@ -294,9 +310,17 @@ mod tests {
         assert_eq!(AgentScope::Claude.targets(), &[AgentTarget::Claude]);
         assert_eq!(AgentScope::Codex.targets(), &[AgentTarget::Codex]);
         assert_eq!(AgentScope::Agy.targets(), &[AgentTarget::Agy]);
+        assert_eq!(AgentScope::Gemini.targets(), &[AgentTarget::Gemini]);
+        assert_eq!(AgentScope::Cursor.targets(), &[AgentTarget::Cursor]);
         assert_eq!(
             AgentScope::All.targets(),
-            &[AgentTarget::Claude, AgentTarget::Codex, AgentTarget::Agy]
+            &[
+                AgentTarget::Claude,
+                AgentTarget::Codex,
+                AgentTarget::Agy,
+                AgentTarget::Gemini,
+                AgentTarget::Cursor,
+            ]
         );
         assert_eq!(word(Verdict::Silent), "silent");
         assert_eq!(word(Verdict::Ask), "ask");

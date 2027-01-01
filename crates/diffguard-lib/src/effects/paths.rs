@@ -256,6 +256,7 @@ fn is_guard_dir(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
     resolve(path, cwd, &ctx.home).is_some_and(|p| {
         p.ends_with("/.claude")
             || p.ends_with("/.codex")
+            || p.ends_with("/.cursor")
             || p.ends_with("/.gemini/config")
             || p.ends_with("/.config/diffguard")
     })
@@ -269,7 +270,9 @@ fn is_guard_file(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
         ".claude/settings.local.json",
         ".codex/hooks.json",
         ".codex/config.toml",
+        ".cursor/hooks.json",
         ".agents/hooks.json",
+        ".gemini/settings.json",
         ".gemini/config/hooks.json",
         "diffguard/rules.toml",
         "diffguard/decisions.jsonl",

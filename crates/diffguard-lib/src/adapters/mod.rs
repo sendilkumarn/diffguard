@@ -3,6 +3,8 @@
 pub mod agy;
 pub mod claude_code;
 pub mod codex;
+pub mod cursor;
+pub mod gemini;
 pub mod mcp;
 
 use crate::Action;
