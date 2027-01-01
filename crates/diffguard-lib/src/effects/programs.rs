@@ -164,6 +164,7 @@ pub(super) fn run(sh: &mut Shell, words: &[String], stdin: &Stdin) {
         _ if name.starts_with("mkfs") => sh.add(Kind::DeleteCritical, name),
         "su" | "runuser" => as_user(sh, name, &args),
         "script" | "watch" => hands_to_shell(sh, name, &args),
+        "pwsh" | "powershell" | "powershell.exe" => super::powershell::inspect_cli(sh, &args),
         _ if SHELLS.contains(&name) => shell(sh, name, &args, stdin),
         _ if is_interpreter(name) => interpreter(sh, name, &args, stdin),
         "docker" | "podman" | "kubectl" | "docker-compose" if container_exec(&args).is_some() => {

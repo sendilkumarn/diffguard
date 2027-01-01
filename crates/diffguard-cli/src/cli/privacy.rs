@@ -184,7 +184,7 @@ pub(super) fn report(
                 Action::WriteFile { path, .. } | Action::DeleteFile { path, .. } => {
                     forget(copies, ctx.resolve_path(path))
                 }
-                Action::Unreadable { .. } => copies.clear(),
+                Action::Unreadable { .. } | Action::PowerShell { .. } => copies.clear(),
             }
         }
         start = end;
