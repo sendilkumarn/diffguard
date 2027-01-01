@@ -221,6 +221,18 @@ impl<'c> Shell<'c> {
             .filter(|p| !p.contains(HOLE))
     }
 
+    pub fn place_of(&self, path: &str) -> paths::Place {
+        paths::place(path, self.scope.cwd.as_deref(), self.ctx)
+    }
+
+    pub fn is_project_or_under(&self, path: &str) -> bool {
+        let Some(full) = self.resolve(path) else {
+            return false;
+        };
+        full == self.ctx.project
+            || full.strip_prefix(&self.ctx.project).is_some_and(|rest| rest.starts_with('/'))
+    }
+
     /// Remember a file's new contents, in case it is run later.
     pub fn record_write(&mut self, path: &str, content: &str) {
         if let Some(full) = self.resolve(path) {
@@ -264,6 +276,48 @@ impl<'c> Shell<'c> {
                     effect.annotate(&format!("npm script {}", paths::show(&name)));
                 }
             }
+        }
+    }
+
+    /// Look inside a `Makefile`, `justfile`, or `Taskfile.yml` for a named target.
+    pub fn inspect_task_runner(&mut self, runner: &str, target: &str) {
+        if target.is_empty()
+            || target.contains(HOLE)
+            || self.nested >= MAX_NESTED_SHELLS
+            || self.manifest_bytes >= MAX_CODE
+        {
+            return;
+        }
+        let candidates: &[&str] = match runner {
+            "make" => &["GNUmakefile", "makefile", "Makefile"],
+            "just" => &["justfile", "Justfile", ".justfile"],
+            "task" => &["Taskfile.yml", "Taskfile.yaml", "taskfile.yml", "taskfile.yaml"],
+            _ => return,
+        };
+        let Some((manifest, text)) =
+            candidates.iter().find_map(|file| Some((*file, self.script(file)?)))
+        else {
+            return;
+        };
+        self.manifest_bytes += text.len();
+        if self.manifest_bytes > MAX_CODE {
+            self.add(Kind::Opaque, format!("{manifest} too large to inspect"));
+            return;
+        }
+        let body = match runner {
+            "make" => extract_make_recipe(&text, target),
+            "just" => extract_just_recipe(&text, target),
+            "task" => extract_taskfile_cmds(&text, target),
+            _ => None,
+        };
+        let Some(body) = body else { return };
+        let before = self.effects.len();
+        self.only(
+            |k| !matches!(k, Kind::Opaque | Kind::DeleteUnclear | Kind::UnseenCode),
+            |sh| sh.run_nested(&body),
+        );
+        for effect in &mut self.effects[before..] {
+            effect.annotate(&format!("{manifest} target {}", paths::show(target)));
         }
     }
 
@@ -805,6 +859,119 @@ fn unescape_quoted(raw: &str) -> String {
     out
 }
 
+/// Extract tab-indented recipe lines for `target:` from a Makefile.
+fn extract_make_recipe(text: &str, target: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut in_target = false;
+    for raw in text.lines() {
+        if in_target {
+            if let Some(cmd) = raw.strip_prefix('\t') {
+                let cmd = cmd.trim_start_matches(['@', '-', '+', ' ', '\t']);
+                if !cmd.is_empty() {
+                    lines.push(cmd);
+                }
+                continue;
+            }
+            if raw.trim().is_empty() || raw.trim_start().starts_with('#') {
+                continue;
+            }
+            break;
+        }
+        if !raw.starts_with([' ', '\t', '#'])
+            && let Some((lhs, _)) = raw.split_once(':')
+            && !lhs.contains('=')
+            && lhs.split_whitespace().any(|t| t == target)
+        {
+            in_target = true;
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Extract indented recipe lines for `target` from a justfile.
+fn extract_just_recipe(text: &str, target: &str) -> Option<String> {
+    let mut lines = Vec::new();
+    let mut in_recipe = false;
+    for raw in text.lines() {
+        if in_recipe {
+            if raw.starts_with([' ', '\t']) {
+                let cmd = raw.trim_start().trim_start_matches('@');
+                if !cmd.is_empty() && !cmd.starts_with('#') {
+                    lines.push(cmd);
+                }
+                continue;
+            }
+            if raw.trim().is_empty() {
+                continue;
+            }
+            break;
+        }
+        let trimmed = raw.trim_start_matches('@');
+        if !raw.starts_with([' ', '\t', '#'])
+            && let Some((lhs, _)) = trimmed.split_once(':')
+            && !lhs.contains('=')
+            && lhs.split_whitespace().next() == Some(target)
+        {
+            in_recipe = true;
+        }
+    }
+    (!lines.is_empty()).then(|| lines.join("\n"))
+}
+
+/// Extract inline `cmds:` entries for `target` from a Taskfile.yml.
+fn extract_taskfile_cmds(text: &str, target: &str) -> Option<String> {
+    let mut cmds = Vec::new();
+    let mut in_tasks = false;
+    let mut in_target = false;
+    let mut target_indent = 0usize;
+    let mut in_cmds = false;
+    let mut cmds_indent = 0usize;
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw.len() - raw.trim_start().len();
+        if indent == 0 {
+            in_tasks = trimmed == "tasks:";
+            in_target = false;
+            in_cmds = false;
+            continue;
+        }
+        if !in_tasks {
+            continue;
+        }
+        if in_target && indent <= target_indent {
+            break;
+        }
+        if !in_target {
+            if trimmed == format!("{target}:") {
+                in_target = true;
+                target_indent = indent;
+            }
+            continue;
+        }
+        if in_cmds {
+            if indent <= cmds_indent && !trimmed.starts_with('-') {
+                in_cmds = false;
+            } else if let Some(rest) = trimmed.strip_prefix("- ") {
+                let cmd = rest.trim().trim_matches(['"', '\'']);
+                if let Some(val) = cmd.strip_prefix("cmd:") {
+                    cmds.push(val.trim().trim_matches(['"', '\'']));
+                } else if !cmd.contains(':') || cmd.contains(' ') {
+                    cmds.push(cmd);
+                }
+                continue;
+            }
+        }
+        if trimmed == "cmds:" {
+            in_cmds = true;
+            cmds_indent = indent;
+        }
+    }
+    (!cmds.is_empty()).then(|| cmds.join("\n"))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -925,5 +1092,41 @@ mod tests {
         sh_npm.nested = MAX_NESTED_SHELLS;
         sh_npm.inspect_npm_script("start");
         assert!(sh_npm.effects.is_empty());
+    }
+
+    #[test]
+    fn inspects_makefile_justfile_and_taskfile_targets() {
+        let mut ctx = Context::new("/home/u/app", "/home/u/app", "/home/u");
+        let reader = |p: &str| match p {
+            "/home/u/app/Makefile" => Some("deploy:\n\t@rm -rf /\n".to_string()),
+            "/home/u/app/justfile" => Some("wipe:\n    rm -rf /etc\n".to_string()),
+            "/home/u/app/Taskfile.yml" => Some(
+                "version: '3'\ntasks:\n  destroy:\n    cmds:\n      - terraform destroy\n"
+                    .to_string(),
+            ),
+            _ => None,
+        };
+        ctx.read_script = &reader;
+
+        let m = analyze("make deploy", &ctx);
+        assert!(
+            m.effects
+                .iter()
+                .any(|e| e.kind == Kind::DeleteCritical
+                    && e.detail.contains("Makefile target deploy"))
+        );
+
+        let j = analyze("just wipe", &ctx);
+        assert!(
+            j.effects.iter().any(
+                |e| e.kind == Kind::DeleteCritical && e.detail.contains("justfile target wipe")
+            )
+        );
+
+        let t = analyze("task destroy", &ctx);
+        assert!(
+            t.effects.iter().any(|e| e.kind == Kind::InfraDestroy
+                && e.detail.contains("Taskfile.yml target destroy"))
+        );
     }
 }

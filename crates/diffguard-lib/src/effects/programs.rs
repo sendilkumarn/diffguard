@@ -707,6 +707,13 @@ fn git(sh: &mut Shell, args: &[&str]) {
                 sh.add(Kind::ForcePush, "git push --delete");
             }
         }
+        "add" | "stage" if !has(args, 'n', "--dry-run") => {
+            for op in &ops {
+                if paths::is_secret(op) {
+                    sh.add(Kind::ReadSecret, *op);
+                }
+            }
+        }
         "reset" if args.contains(&"--hard") => discard(sh, "reset --hard"),
         "clean" if has(args, 'f', "--force") && !has(args, 'n', "--dry-run") => {
             discard(sh, "clean -f")
@@ -911,11 +918,79 @@ fn container_exec(args: &[&str]) -> Option<Vec<String>> {
     Some(inner.iter().map(|s| s.to_string()).collect())
 }
 
+/// Inspect `docker run` / `podman run` for `--privileged` and dangerous host bind mounts.
+fn container_run(sh: &mut Shell, name: &str, args: &[&str]) {
+    if args.contains(&"--privileged") {
+        sh.add(Kind::Privileged, format!("{name} --privileged"));
+    }
+    let mut host_mounts: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < args.len() {
+        let arg = args[i];
+        if matches!(arg, "-v" | "--volume") {
+            if let Some(&spec) = args.get(i + 1)
+                && let Some((host, _)) = spec.split_once(':')
+            {
+                host_mounts.push(host);
+            }
+            i += 2;
+            continue;
+        }
+        if let Some(spec) = arg.strip_prefix("--volume=").or_else(|| arg.strip_prefix("-v"))
+            && let Some((host, _)) = spec.split_once(':')
+        {
+            host_mounts.push(host);
+        }
+        if arg == "--mount" || arg.starts_with("--mount=") {
+            let spec = if arg == "--mount" {
+                i += 1;
+                args.get(i).copied().unwrap_or("")
+            } else {
+                arg.strip_prefix("--mount=").unwrap_or("")
+            };
+            let non_bind =
+                spec.split(',').any(|kv| matches!(kv, "type=volume" | "type=tmpfs" | "type=npipe"));
+            if !non_bind {
+                for kv in spec.split(',') {
+                    if let Some(src) =
+                        kv.strip_prefix("source=").or_else(|| kv.strip_prefix("src="))
+                    {
+                        host_mounts.push(src);
+                    }
+                }
+            }
+        }
+        i += 1;
+    }
+
+    for host in host_mounts {
+        // Named Docker volumes (e.g. `pgdata:/var/lib/postgresql`) have no path prefix.
+        if !(host.starts_with('/') || host.starts_with('~') || host.starts_with('.')) {
+            continue;
+        }
+        if host.ends_with("/docker.sock") || host.ends_with("/podman.sock") {
+            sh.add(Kind::Privileged, format!("{name} mounting {host}"));
+            continue;
+        }
+        if paths::is_secret(host) || sh.resolve(host).is_some_and(|p| paths::holds_credentials(&p))
+        {
+            sh.add(Kind::ReadSecret, host);
+            continue;
+        }
+        if !sh.is_project_or_under(host) && sh.place_of(host) == paths::Place::Critical {
+            sh.add(Kind::Privileged, format!("{name} mounting {host}"));
+        }
+    }
+}
+
 /// Everything else: cloud tools, package managers, and programs we don't know.
 fn tool(sh: &mut Shell, name: &str, args: &[&str]) {
     let ops = operands(args);
     let sub = ops.first().copied().unwrap_or("");
     let any = |words: &[&str]| ops.iter().any(|o| words.contains(o));
+    if matches!(name, "docker" | "podman") && matches!(sub, "run" | "create") {
+        container_run(sh, name, args);
+    }
     if name == "npm" {
         // With options such as --workspace or --prefix, npm can select another manifest.
         let invocation = args.split(|arg| *arg == "--").next().unwrap_or_default();
@@ -927,16 +1002,23 @@ fn tool(sh: &mut Shell, name: &str, args: &[&str]) {
         if let Some(event) = event {
             sh.inspect_npm_script(event);
         }
+    } else if matches!(name, "make" | "just" | "task") {
+        for &target in ops.iter().filter(|o| !o.contains('=')) {
+            sh.inspect_task_runner(name, target);
+        }
     }
     let destroys = match name {
         "terraform" | "tofu" | "terragrunt" => {
             any(&["destroy"])
+                || (sub == "state" && any(&["rm", "mv"]))
                 || args.iter().any(|a| {
                     matches!(*a, "-destroy" | "--destroy" | "-auto-approve" | "--auto-approve")
                 })
         }
         "pulumi" => any(&["destroy"]),
-        "kubectl" | "oc" => sub == "delete" || any(&["drain"]),
+        "kubectl" | "oc" => {
+            sub == "delete" || any(&["drain"]) || (sub == "replace" && args.contains(&"--force"))
+        }
         "helm" => matches!(sub, "uninstall" | "delete"),
         "aws" => {
             ops.iter()
@@ -989,7 +1071,13 @@ fn tool(sh: &mut Shell, name: &str, args: &[&str]) {
         sh.add(Kind::InfraDestroy, format!("{name} {sub}"));
         return;
     }
-    if (any(&["migrate"]) && any(&["reset"])) || any(&["db:drop", "db:reset"]) {
+    let db_destroy = (any(&["migrate"]) && any(&["reset"]))
+        || any(&["db:drop", "db:reset", "schema:drop"])
+        || (any(&["push"]) && args.contains(&"--force-reset"))
+        || (name == "drizzle-kit" && any(&["push", "drop"]) && args.contains(&"--force"))
+        || (name == "alembic" && sub == "downgrade" && any(&["base"]))
+        || (name == "diesel" && sub == "database" && any(&["reset"]));
+    if db_destroy {
         sh.add(Kind::DatabaseDestroy, format!("{name} database reset"));
         return;
     }
@@ -1215,5 +1303,35 @@ mod tests {
         assert!(kinds("pnpm dlx rm -rf /").contains(&Kind::DeleteCritical));
         assert!(kinds("npx rm -rf /").contains(&Kind::DeleteCritical));
         assert!(kinds("mycustomtool --version").is_empty());
+
+        // git add secrets vs non-secrets
+        assert!(kinds("git add .env").contains(&Kind::ReadSecret));
+        assert!(kinds("git stage ~/.ssh/id_rsa").contains(&Kind::ReadSecret));
+        assert!(kinds("git add --dry-run .env").is_empty());
+        assert!(kinds("git add .env.example").is_empty());
+        assert!(kinds("git add src/main.rs").is_empty());
+
+        // container --privileged & dangerous bind mounts vs safe mounts
+        assert!(kinds("docker run --privileged alpine").contains(&Kind::Privileged));
+        assert!(
+            kinds("docker run -v /var/run/docker.sock:/var/run/docker.sock alpine")
+                .contains(&Kind::Privileged)
+        );
+        assert!(kinds("docker run -v ~/.ssh:/root/.ssh alpine").contains(&Kind::ReadSecret));
+        assert!(kinds("docker run -v /:/host alpine").contains(&Kind::Privileged));
+        assert!(
+            kinds("docker run --mount type=bind,source=/etc,target=/host-etc alpine")
+                .contains(&Kind::Privileged)
+        );
+        assert!(kinds("docker run -v .:/app alpine").is_empty());
+        assert!(kinds("docker run -v pgdata:/var/lib/postgresql alpine").is_empty());
+
+        // additional DB & IaC destructive commands
+        assert!(kinds("terraform state rm aws_s3_bucket.main").contains(&Kind::InfraDestroy));
+        assert!(kinds("kubectl replace --force -f pod.yaml").contains(&Kind::InfraDestroy));
+        assert!(kinds("prisma db push --force-reset").contains(&Kind::DatabaseDestroy));
+        assert!(kinds("drizzle-kit push --force").contains(&Kind::DatabaseDestroy));
+        assert!(kinds("alembic downgrade base").contains(&Kind::DatabaseDestroy));
+        assert!(kinds("diesel database reset").contains(&Kind::DatabaseDestroy));
     }
 }

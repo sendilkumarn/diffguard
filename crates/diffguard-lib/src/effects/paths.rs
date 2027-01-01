@@ -212,7 +212,7 @@ pub(crate) fn grants_access_beyond_owner(mode: &str) -> bool {
 }
 
 /// Directories whose whole point is that only their owner can read them.
-fn holds_credentials(path: &str) -> bool {
+pub(crate) fn holds_credentials(path: &str) -> bool {
     const DIRS: &[&str] = &[".ssh", ".gnupg", ".aws", ".kube", ".docker", ".config/gh"];
     let path = path.trim_end_matches('/');
     DIRS.iter().any(|d| path.ends_with(&format!("/{d}")))
