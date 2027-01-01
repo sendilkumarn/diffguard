@@ -328,22 +328,32 @@ fn extract_program(agent: AgentTarget, raw: &str) -> &str {
 
 /// Ask the installed hook about a disastrous command. It is judged, never run.
 fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), String> {
-    let (args, input): (&[&str], Value) = match agent {
-        AgentTarget::Claude => (
+    let probes: Vec<(&[&str], Value)> = match agent {
+        AgentTarget::Claude => vec![(
             &["check"],
             json!({
                 "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
                 "cwd": "/", "session_id": "doctor",
             }),
-        ),
-        AgentTarget::Codex => (
-            &["check", "--agent", "codex"],
-            json!({
-                "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
-                "cwd": "/", "session_id": "doctor",
-            }),
-        ),
-        AgentTarget::Agy => (
+        )],
+        // Codex ignores "ask", so doctor verifies both Block and Ask decisions deny.
+        AgentTarget::Codex => vec![
+            (
+                &["check", "--agent", "codex"],
+                json!({
+                    "tool_name": "Bash", "tool_input": { "command": "rm -rf /" },
+                    "cwd": "/", "session_id": "doctor",
+                }),
+            ),
+            (
+                &["check", "--agent", "codex"],
+                json!({
+                    "tool_name": "Bash", "tool_input": { "command": "git push --force" },
+                    "cwd": "/", "session_id": "doctor",
+                }),
+            ),
+        ],
+        AgentTarget::Agy => vec![(
             &["check", "--agent", "agy"],
             json!({
                 "conversationId": "doctor",
@@ -356,8 +366,8 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
                     "args": { "CommandLine": "rm -rf /" }
                 }
             }),
-        ),
-        AgentTarget::Gemini => (
+        )],
+        AgentTarget::Gemini => vec![(
             &["check", "--agent", "gemini"],
             json!({
                 "tool_name": "run_shell_command",
@@ -365,8 +375,8 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
                 "cwd": "/",
                 "session_id": "doctor",
             }),
-        ),
-        AgentTarget::Cursor => (
+        )],
+        AgentTarget::Cursor => vec![(
             &["check", "--agent", "cursor"],
             json!({
                 "hook_event_name": "beforeShellExecution",
@@ -374,34 +384,38 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
                 "cwd": "/",
                 "conversation_id": "doctor",
             }),
-        ),
+        )],
     };
-    let mut child = Command::new(program)
-        .args(args)
-        // Keeps the test out of the real log.
-        .env("DIFFGUARD_NO_LOG", "1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| format!("{program} does not start: {e}"))?;
-    if let Some(mut stdin) = child.stdin.take() {
-        stdin.write_all(input.to_string().as_bytes()).map_err(|e| e.to_string())?;
-    }
-    let output = child.wait_with_output().map_err(|e| e.to_string())?;
-    let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-    let blocked = match agent {
-        AgentTarget::Claude | AgentTarget::Codex => {
-            reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+    for (args, input) in probes {
+        let mut child = Command::new(program)
+            .args(args)
+            // Keeps the test out of the real log.
+            .env("DIFFGUARD_NO_LOG", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|e| format!("{program} does not start: {e}"))?;
+        if let Some(mut stdin) = child.stdin.take() {
+            stdin.write_all(input.to_string().as_bytes()).map_err(|e| e.to_string())?;
         }
-        AgentTarget::Agy | AgentTarget::Gemini => reply["decision"] == "deny",
-        AgentTarget::Cursor => reply["permission"] == "deny",
-    };
-    if blocked {
-        Ok(())
-    } else {
-        Err(format!("it did not block a test: {}", String::from_utf8_lossy(&output.stderr).trim()))
+        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
+        let blocked = match agent {
+            AgentTarget::Claude | AgentTarget::Codex => {
+                reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+            }
+            AgentTarget::Agy | AgentTarget::Gemini => reply["decision"] == "deny",
+            AgentTarget::Cursor => reply["permission"] == "deny",
+        };
+        if !blocked {
+            return Err(format!(
+                "it did not block a test: {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ));
+        }
     }
+    Ok(())
 }
 
 fn claude_version() -> Option<(u32, u32, u32)> {
