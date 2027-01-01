@@ -1715,9 +1715,19 @@ fn security_boundaries_subdirectories_symlinks_dangling_policy_and_project_docto
     let v: Value = serde_json::from_slice(&explained.stdout).unwrap();
     assert_eq!(v["your_rules"], "silent");
 
-    // 7. `diffguard allow` rejects empty values.
-    assert!(!run(h, &["allow", "--trust", ""]).status.success());
-    assert!(!run(h, &["allow", "--rule", "", "--path", "/srv/**"]).status.success());
-    assert!(!run(h, &["allow", "--rule", "delete_outside", "--path", ""]).status.success());
-    assert!(!run(h, &["allow", "--rule", "force_push", "--command", ""]).status.success());
+    // 7. `diffguard allow` rejects empty values with a clear error.
+    for args in [
+        &["allow", "--trust", ""][..],
+        &["allow", "--rule", "", "--path", "/srv/**"][..],
+        &["allow", "--rule", "delete_outside", "--path", ""][..],
+        &["allow", "--rule", "force_push", "--command", ""][..],
+    ] {
+        let out = run(h, args);
+        assert!(!out.status.success(), "expected failure for {args:?}");
+        assert!(
+            String::from_utf8_lossy(&out.stderr).contains("allow/trust entries must not be empty"),
+            "unexpected stderr for {args:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
 }

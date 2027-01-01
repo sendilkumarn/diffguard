@@ -321,29 +321,27 @@ fn ps_option<'a>(args: &[&'a str], names: &[&str]) -> Option<&'a str> {
 
 fn ps_operands<'a>(args: &[&'a str], valued_flags: &[&str]) -> Vec<&'a str> {
     let mut out = Vec::new();
-    let mut i = 0;
-    while i < args.len() {
-        let lower = args[i].to_ascii_lowercase();
+    let mut iter = args.iter().copied();
+    while let Some(arg) = iter.next() {
+        let lower = arg.to_ascii_lowercase();
         if matches!(lower.as_str(), "-path" | "-literalpath" | "-destination" | "-filepath") {
-            if let Some(&val) = args.get(i + 1) {
+            if let Some(val) = iter.next() {
                 out.push(val);
             }
-            i += 2;
             continue;
         }
         if valued_flags.contains(&lower.as_str()) {
-            i += 2;
+            let _ = iter.next();
             continue;
         }
         if let Some((k, v)) = lower.split_once(':')
             && matches!(k, "-path" | "-literalpath" | "-destination" | "-filepath")
             && !v.is_empty()
         {
-            out.push(&args[i][k.len() + 1..]);
-        } else if !args[i].starts_with('-') {
-            out.push(args[i]);
+            out.push(&arg[k.len() + 1..]);
+        } else if !arg.starts_with('-') {
+            out.push(arg);
         }
-        i += 1;
     }
     out
 }
