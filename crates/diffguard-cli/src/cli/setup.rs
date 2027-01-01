@@ -358,10 +358,19 @@ fn is_trusted_project_program(program: &str) -> bool {
 fn self_test_timeout() -> Duration {
     env::var("DIFFGUARD_DOCTOR_TIMEOUT_MS")
         .ok()
-        .and_then(|v| v.parse::<u64>().ok())
-        .filter(|&ms| ms > 0)
-        .map(Duration::from_millis)
+        .and_then(|v| v.parse::<std::num::NonZeroU64>().ok())
+        .map(|ms| Duration::from_millis(ms.get()))
         .unwrap_or_else(|| Duration::from_secs(5))
+}
+
+fn is_deny_reply(agent: AgentTarget, reply: &Value) -> bool {
+    match agent {
+        AgentTarget::Claude | AgentTarget::Codex => {
+            reply["hookSpecificOutput"]["permissionDecision"] == "deny"
+        }
+        AgentTarget::Agy | AgentTarget::Gemini => reply["decision"] == "deny",
+        AgentTarget::Cursor => reply["permission"] == "deny",
+    }
 }
 
 fn self_test_args(agent: AgentTarget) -> &'static [&'static str] {
@@ -432,14 +441,7 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
     for input in probes {
         let output = run_hook_probe(program, args, input.to_string().as_bytes(), timeout)?;
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
-        let blocked = match agent {
-            AgentTarget::Claude | AgentTarget::Codex => {
-                reply["hookSpecificOutput"]["permissionDecision"] == "deny"
-            }
-            AgentTarget::Agy | AgentTarget::Gemini => reply["decision"] == "deny",
-            AgentTarget::Cursor => reply["permission"] == "deny",
-        };
-        if !blocked {
+        if !is_deny_reply(agent, &reply) {
             return Err(format!(
                 "it did not block a test: {}",
                 String::from_utf8_lossy(&output.stderr).trim()
@@ -449,11 +451,7 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
     // Verify fail-closed behavior on malformed JSON input.
     let malformed = run_hook_probe(program, args, b"{not valid json", timeout)?;
     let malformed_reply: Value = serde_json::from_slice(&malformed.stdout).unwrap_or(Value::Null);
-    let failed_closed = !malformed.status.success()
-        || malformed_reply["decision"] == "deny"
-        || malformed_reply["permission"] == "deny"
-        || malformed_reply["hookSpecificOutput"]["permissionDecision"] == "deny";
-    if !failed_closed {
+    if malformed.status.success() && !is_deny_reply(agent, &malformed_reply) {
         return Err("it did not fail closed on malformed input".into());
     }
     Ok(())
