@@ -150,6 +150,33 @@ pub fn run(opts: ScanOptions) -> Result<bool> {
     Ok(passed)
 }
 
+pub(super) fn preview_compare(
+    out: &mut impl Write,
+    agent: AgentScope,
+    path: Option<PathBuf>,
+    examples: usize,
+    current: &Rules,
+    proposed: &Rules,
+    home: &str,
+) -> Result<()> {
+    let (history, _) = load_history(agent, path, home)?;
+    writeln!(
+        out,
+        "Previewing against {} actions in {} session files:",
+        history.actions.len(),
+        history.files
+    )?;
+    let mut sessions: HashMap<&str, Session> = HashMap::new();
+    let judged: Vec<(&Recorded, Vec<Finding>)> = history
+        .actions
+        .iter()
+        .map(|r| (r, replay(r, sessions.entry(&r.session).or_default(), home)))
+        .collect();
+    let changes = compare_rules(&judged, current, proposed);
+    show_changes(out, changes, examples)?;
+    Ok(())
+}
+
 fn exceeds_fail_on(found: &Findings, fail_on: Option<FailOn>) -> bool {
     let min = match fail_on {
         None => return false,

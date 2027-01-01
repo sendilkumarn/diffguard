@@ -1138,3 +1138,68 @@ fn explain_supports_json_and_file_action_flags() {
     assert_eq!(v["your_rules"], "block");
     assert_eq!(v["effects"][0]["kind"], "delete_critical");
 }
+
+#[test]
+fn allow_adds_validates_and_previews_rules() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let cwd = h.join("proj").to_string_lossy().into_owned();
+    let sessions = h.join("sessions");
+    write(
+        &sessions.join("s1.jsonl"),
+        &json!({
+            "timestamp": "2026-12-30T10:00:00Z",
+            "cwd": cwd,
+            "message": {
+                "content": [{
+                    "type": "tool_use",
+                    "id": "t1",
+                    "name": "Bash",
+                    "input": { "command": "rm -rf ~/.cache/demo" }
+                }]
+            }
+        })
+        .to_string(),
+    );
+
+    // Invalid relative path is rejected and does not create rules.toml.
+    let bad = run(h, &["allow", "--rule", "delete_outside", "--path", "cache/**"]);
+    assert!(!bad.status.success());
+    assert!(!h.join(".config/diffguard/rules.toml").exists());
+
+    // --preview --dry-run shows the change (ask -> silent) without writing.
+    let preview = run(
+        h,
+        &[
+            "allow",
+            "--rule",
+            "delete_outside",
+            "--path",
+            "~/.cache/**",
+            "--preview",
+            "--dry-run",
+            "--history-path",
+            sessions.to_str().unwrap(),
+        ],
+    );
+    assert!(preview.status.success(), "{}", String::from_utf8_lossy(&preview.stderr));
+    let preview_out = stdout(&preview);
+    assert!(preview_out.contains("ask -> silent"), "{preview_out}");
+    assert!(!h.join(".config/diffguard/rules.toml").exists());
+
+    // Writing --rule and --trust persists valid rules.toml.
+    let write_out =
+        run(h, &["allow", "--rule", "delete_outside", "--path", "~/.cache/**", "--trust", "cargo"]);
+    assert!(write_out.status.success(), "{}", String::from_utf8_lossy(&write_out.stderr));
+    assert!(run(h, &["validate"]).status.success());
+
+    // Explain confirms the allowance is now active.
+    let explained = command(h)
+        .current_dir(h)
+        .args(["explain", "rm -rf ~/.cache/demo", "--json"])
+        .output()
+        .unwrap();
+    assert!(explained.status.success());
+    let v: Value = serde_json::from_slice(&explained.stdout).unwrap();
+    assert_eq!(v["your_rules"], "silent");
+}
