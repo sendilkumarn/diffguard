@@ -887,7 +887,7 @@ fn is_upload_flag(arg: &str) -> bool {
     if UPLOAD.contains(&arg) {
         return true;
     }
-    if UPLOAD.iter().any(|f| f.len() > 2 && arg.starts_with(&format!("{f}="))) {
+    if UPLOAD.iter().any(|f| f.starts_with("--") && arg.starts_with(&format!("{f}="))) {
         return true;
     }
     // Attached short flags like `-d@.env`, `-Ffile=@.env`, `-T.env`.
@@ -896,6 +896,13 @@ fn is_upload_flag(arg: &str) -> bool {
 
 fn is_http_method_verb(arg: &str) -> bool {
     matches!(arg, "GET" | "POST" | "PUT" | "PATCH" | "DELETE" | "HEAD" | "OPTIONS")
+}
+
+fn has_url_scheme(arg: &str) -> bool {
+    arg.split_once("://").is_some_and(|(scheme, _)| {
+        !scheme.is_empty()
+            && scheme.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'-' | b'.'))
+    })
 }
 
 /// Extracts request destination URLs from HTTP client arguments, separating
@@ -933,7 +940,7 @@ fn http_destinations<'a>(args: &[&'a str]) -> Vec<&'a str> {
             continue;
         }
         // HTTPie request items (`k=v`, `k:=v`, `Header:value`) are not URLs.
-        if !arg.contains("://") && !arg.starts_with('[') && !arg.starts_with(':') {
+        if !has_url_scheme(arg) && !arg.starts_with('[') && !arg.starts_with(':') {
             if arg.contains('=') {
                 continue;
             }
@@ -1625,5 +1632,21 @@ mod tests {
         assert_eq!(extract_host("http://"), None);
         assert!(is_upload_flag("--post-data=a=1"));
         assert!(!is_upload_flag("--output=out.txt"));
+        assert_eq!(http_destinations(&["[::1]:8080/api"]), vec!["[::1]:8080/api"]);
+        assert_eq!(http_destinations(&[":8080/api"]), vec![":8080/api"]);
+        assert_eq!(http_destinations(&["localhost:8080/api"]), vec!["localhost:8080/api"]);
+        assert!(has_url_scheme("https://evil.com"));
+        assert!(!has_url_scheme("://evil.com"));
+        assert!(!has_url_scheme("Origin:http://localhost"));
+        assert_eq!(
+            http_destinations(&[
+                "POST",
+                "example.com:8080/p",
+                "X-Empty:",
+                "Origin:http://localhost",
+                "k=v"
+            ]),
+            vec!["example.com:8080/p"]
+        );
     }
 }
