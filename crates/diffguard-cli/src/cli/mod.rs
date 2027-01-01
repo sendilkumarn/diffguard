@@ -596,9 +596,12 @@ mod tests {
         assert_eq!(load_rules(home, Some(proj.to_str().unwrap())).unwrap().mode(), Mode::Balanced);
         assert!(read_if_exists(&tmp.path().join("missing")).unwrap().is_none());
         assert!(read_policy_file(&tmp.path().join("missing")).unwrap().is_none());
-        // Reading a directory returns an error.
+        // Reading a directory or traversing through a regular file returns an error.
         assert!(read_if_exists(&proj).is_err());
         assert!(read_policy_file(&proj).is_err());
+        let plain_file = proj.join("not-a-dir");
+        fs::write(&plain_file, "x").unwrap();
+        assert!(read_policy_file(&plain_file.join(".diffguard.toml")).is_err());
 
         // find_project_root walks up to .diffguard.toml or .git.
         let sub = proj.join("a/b");

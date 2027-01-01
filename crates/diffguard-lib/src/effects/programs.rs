@@ -1337,6 +1337,7 @@ mod tests {
 
         // guard-tamper protection: diffguard allow, .gemini/.agents, cp/mv into guard dirs
         assert!(kinds("diffguard allow --trust cargo").contains(&Kind::GuardTamper));
+        assert!(!kinds("diffguard explain ls").contains(&Kind::GuardTamper));
         assert!(kinds("cp evil.json ~/.claude/").contains(&Kind::GuardTamper));
         assert!(kinds("mv evil.json ~/.gemini/").contains(&Kind::GuardTamper));
         assert!(kinds("mv evil.json .agents/").contains(&Kind::GuardTamper));

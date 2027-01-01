@@ -261,4 +261,29 @@ mod tests {
         assert_eq!(emit_error(Some(AgentTarget::Codex), "boom"), ExitCode::from(BLOCK));
         assert_eq!(emit_error(Some(AgentTarget::Agy), "boom"), ExitCode::SUCCESS);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn expand_symlinks_resolves_read_write_and_delete() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::TempDir::new().unwrap();
+        let target = tmp.path().join("real.txt");
+        std::fs::write(&target, "hi").unwrap();
+        let link = tmp.path().join("link.txt");
+        symlink(&target, &link).unwrap();
+        let cwd = tmp.path().to_str().unwrap();
+        let canon = std::fs::canonicalize(&target).unwrap().to_string_lossy().into_owned();
+        let actions = vec![
+            Action::ReadFile { path: "link.txt".into() },
+            Action::WriteFile { path: "link.txt".into(), content: Some("x".into()) },
+            Action::DeleteFile { path: "link.txt".into(), recursive: true },
+        ];
+        let expanded = expand_symlinks(&actions, cwd);
+        assert!(expanded.contains(&Action::ReadFile { path: canon.clone() }));
+        assert!(
+            expanded
+                .contains(&Action::WriteFile { path: canon.clone(), content: Some("x".into()) })
+        );
+        assert!(expanded.contains(&Action::DeleteFile { path: canon, recursive: true }));
+    }
 }
