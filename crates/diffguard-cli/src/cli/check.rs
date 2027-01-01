@@ -71,6 +71,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
         }
     };
 
+    let mut cursor_supports_ask = false;
     let (action, cwd, project, session_id) = match resolved {
         AgentTarget::Claude => {
             let input: claude_code::HookInput =
@@ -119,6 +120,7 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
         AgentTarget::Cursor => {
             let input: cursor::HookInput =
                 serde_json::from_str(&text).map_err(|e| format!("Unexpected input: {e}"))?;
+            cursor_supports_ask = input.supports_ask();
             let Some(action) = input.action() else {
                 return Ok(());
             };
@@ -143,7 +145,9 @@ fn check(agent: Option<AgentTarget>) -> Result<()> {
         AgentTarget::Codex => codex::hook_reply(decision.verdict, &reason_text),
         AgentTarget::Agy => agy::hook_reply(decision.verdict, &reason_text),
         AgentTarget::Gemini => gemini::hook_reply(decision.verdict, &reason_text),
-        AgentTarget::Cursor => cursor::hook_reply(decision.verdict, &reason_text),
+        AgentTarget::Cursor => {
+            cursor::hook_reply_for(decision.verdict, &reason_text, cursor_supports_ask)
+        }
     };
 
     if let Some(reply) = reply {

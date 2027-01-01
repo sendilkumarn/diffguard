@@ -1297,3 +1297,128 @@ fn scan_format_sarif_emits_valid_sarif_2_1_0() {
     );
     assert!(!bad_cmp.status.success());
 }
+
+#[test]
+fn cursor_and_gemini_check_init_doctor_scan_and_uninstall() {
+    let home = TempDir::new().unwrap();
+    let h = home.path();
+    let cwd = h.join("proj").to_string_lossy().into_owned();
+
+    let run_check = |agent: &str, payload: Value| -> Value {
+        let mut child = command(h)
+            .args(["check", "--agent", agent])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child.stdin.take().unwrap().write_all(payload.to_string().as_bytes()).unwrap();
+        let out = child.wait_with_output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+
+    // Cursor beforeShellExecution enforces "ask" for Ask verdicts.
+    let shell_ask = run_check(
+        "cursor",
+        json!({
+            "hook_event_name": "beforeShellExecution",
+            "command": "git push --force",
+            "cwd": cwd,
+            "conversation_id": "c1"
+        }),
+    );
+    assert_eq!(shell_ask["permission"], "ask");
+
+    // Cursor preToolUse escalates Ask verdicts to "deny" (since preToolUse ignores "ask"),
+    // and recognizes Cursor's MCP:<tool> naming.
+    let pre_tool_read = run_check(
+        "cursor",
+        json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Read",
+            "tool_input": { "path": format!("{cwd}/.env") },
+            "cwd": cwd,
+            "conversation_id": "c1"
+        }),
+    );
+    assert_eq!(pre_tool_read["permission"], "deny");
+
+    let pre_tool_mcp = run_check(
+        "cursor",
+        json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "MCP:read_file",
+            "tool_input": { "path": format!("{cwd}/.env") },
+            "cwd": cwd,
+            "conversation_id": "c1"
+        }),
+    );
+    assert_eq!(pre_tool_mcp["permission"], "deny");
+
+    // Cursor init installs both beforeShellExecution and preToolUse, doctor passes, uninstall cleans both.
+    assert!(run(h, &["init", "--agent", "cursor"]).status.success());
+    let cursor_hooks: Value =
+        serde_json::from_str(&fs::read_to_string(h.join(".cursor/hooks.json")).unwrap()).unwrap();
+    assert_eq!(cursor_hooks["hooks"]["beforeShellExecution"].as_array().unwrap().len(), 1);
+    assert_eq!(cursor_hooks["hooks"]["preToolUse"].as_array().unwrap().len(), 1);
+    assert!(run(h, &["doctor", "--agent", "cursor"]).status.success());
+
+    // Partial Cursor install (missing beforeShellExecution or missing preToolUse) is flagged by doctor.
+    let mut only_pre = cursor_hooks.clone();
+    only_pre["hooks"].as_object_mut().unwrap().remove("beforeShellExecution");
+    write(&h.join(".cursor/hooks.json"), &only_pre.to_string());
+    let doc_pre = run(h, &["doctor", "--agent", "cursor"]);
+    assert!(!doc_pre.status.success());
+    assert!(stdout(&doc_pre).contains("differs from the current hook configuration"));
+
+    let mut only_shell = cursor_hooks.clone();
+    only_shell["hooks"].as_object_mut().unwrap().remove("preToolUse");
+    write(&h.join(".cursor/hooks.json"), &only_shell.to_string());
+    let doc_shell = run(h, &["doctor", "--agent", "cursor"]);
+    assert!(!doc_shell.status.success());
+    assert!(stdout(&doc_shell).contains("differs from the current hook configuration"));
+
+    // Restore full hooks, then uninstall and verify doctor reports not connected (not stale).
+    write(&h.join(".cursor/hooks.json"), &cursor_hooks.to_string());
+    assert!(run(h, &["uninstall", "--agent", "cursor"]).status.success());
+    write(&h.join(".cursor/hooks.json"), r#"{"version": 1, "hooks": {}}"#);
+    let doc_uninstalled = run(h, &["doctor", "--agent", "cursor"]);
+    assert!(!doc_uninstalled.status.success());
+    assert!(!stdout(&doc_uninstalled).contains("differs from the current hook configuration"));
+
+    // Gemini CLI recognizes single-underscore mcp_<server>_<tool> names.
+    let gemini_mcp = run_check(
+        "gemini",
+        json!({
+            "tool_name": "mcp_fs_read_file",
+            "tool_input": { "path": format!("{cwd}/.env") },
+            "cwd": cwd,
+            "session_id": "g1"
+        }),
+    );
+    assert_eq!(gemini_mcp["decision"], "ask");
+
+    // Gemini CLI scan reads JSONL sessions with toolCalls arrays.
+    let gemini_jsonl = [
+        json!({"sessionId": "g-jsonl", "cwd": cwd, "startTime": "2026-12-30T10:00:00Z"})
+            .to_string(),
+        json!({
+            "type": "gemini",
+            "timestamp": "2026-12-30T10:00:05Z",
+            "toolCalls": [
+                {"id": "1", "name": "mcp_fs_read_file", "args": {"path": ".env"}}
+            ]
+        })
+        .to_string(),
+    ];
+    write(&h.join(".gemini/tmp/session-1.jsonl"), &gemini_jsonl.join("\n"));
+    let scan_out = stdout(&run(h, &["scan", "--agent", "gemini"]));
+    assert!(scan_out.contains("Checked 1 actions in 1 session files"), "{scan_out}");
+    assert!(scan_out.contains("reads a secrets file"), "{scan_out}");
+
+    assert!(run(h, &["init", "--agent", "gemini"]).status.success());
+    assert!(run(h, &["doctor", "--agent", "gemini"]).status.success());
+    assert!(run(h, &["uninstall", "--agent", "gemini"]).status.success());
+    assert!(!run(h, &["doctor", "--agent", "gemini"]).status.success());
+}

@@ -15,12 +15,16 @@ pub use super::{History, Recorded};
 /// Tools we judge. Kept in one place so the hook and `scan` agree.
 pub const TOOLS: &str = "Shell|Write|StrReplace|Edit|Read|Delete";
 
-/// What the hook is registered for in Cursor `hooks.json`.
-pub const MATCHER: &str = "Shell|Write|StrReplace|Edit|Read|Delete|mcp__.*";
+/// Non-shell tools guarded via `preToolUse`. Shell commands are guarded via
+/// `beforeShellExecution`, which is the Cursor hook that enforces `ask`.
+pub const PRE_TOOL_MATCHER: &str = "Write|StrReplace|Edit|Read|Delete|MCP:.*|mcp__.*";
+
+/// All tools we judge, including `Shell` and MCP connectors.
+pub const MATCHER: &str = "Shell|Write|StrReplace|Edit|Read|Delete|MCP:.*|mcp__.*";
 
 /// None if this is a tool we don't judge.
 pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
-    if name.starts_with("mcp__") {
+    if name.starts_with("MCP:") || name.starts_with("mcp__") {
         return super::mcp::action_from_tool(name, input);
     }
     if !TOOLS.split('|').any(|t| t == name) {
@@ -52,6 +56,8 @@ pub fn action_from_tool(name: &str, input: &Value) -> Option<Action> {
 #[derive(Debug, Deserialize)]
 pub struct HookInput {
     #[serde(default)]
+    pub hook_event_name: String,
+    #[serde(default)]
     pub tool_name: String,
     #[serde(default)]
     pub tool_input: Value,
@@ -69,24 +75,56 @@ pub struct HookInput {
 impl HookInput {
     pub fn action(&self) -> Option<Action> {
         if !self.tool_name.is_empty() {
-            return action_from_tool(&self.tool_name, &self.tool_input);
+            let decoded = decode_input(&self.tool_input);
+            return action_from_tool(&self.tool_name, decoded.as_ref().unwrap_or(&self.tool_input));
         }
         self.command.clone().map(|command| Action::Shell { command })
     }
+
+    /// Whether Cursor enforces `"permission": "ask"` for this hook event.
+    ///
+    /// Cursor enforces `"ask"` in `beforeShellExecution`, but `preToolUse`
+    /// only enforces `"deny"`.
+    pub fn supports_ask(&self) -> bool {
+        self.hook_event_name == "beforeShellExecution"
+            || (self.hook_event_name.is_empty()
+                && self.tool_name.is_empty()
+                && self.command.is_some())
+    }
 }
 
-/// The reply that makes Cursor ask or deny. Silence needs no reply.
+/// The reply that makes Cursor deny (or ask when supported). Silence needs no reply.
+///
+/// Defaults to fail-closed (`Ask` -> `"deny"`) because `preToolUse` does not
+/// enforce `"ask"`. Use [`hook_reply_for`] with `input.supports_ask()` when
+/// handling both `beforeShellExecution` and `preToolUse`.
 pub fn hook_reply(verdict: Verdict, reason: &str) -> Option<Value> {
+    hook_reply_for(verdict, reason, false)
+}
+
+/// The reply for a specific Cursor hook event.
+///
+/// When `supports_ask` is `true` (`beforeShellExecution`), `Verdict::Ask` emits
+/// `"permission": "ask"`. When `false` (`preToolUse`), `Verdict::Ask` escalates
+/// to `"permission": "deny"` so risky non-shell actions are never silently allowed.
+pub fn hook_reply_for(verdict: Verdict, reason: &str, supports_ask: bool) -> Option<Value> {
     let permission = match verdict {
         Verdict::Silent => return None,
-        Verdict::Ask => "ask",
-        Verdict::Block => "deny",
+        Verdict::Ask if supports_ask => "ask",
+        Verdict::Ask | Verdict::Block => "deny",
     };
     Some(json!({
         "permission": permission,
+        "user_message": reason,
+        "agent_message": reason,
         "userMessage": reason,
         "agentMessage": reason,
     }))
+}
+
+fn decode_input(raw: &Value) -> Option<Value> {
+    let text = raw.as_str()?;
+    serde_json::from_str::<Value>(text).ok().filter(Value::is_object)
 }
 
 /// Read every Cursor transcript under `root`. Only reads; never follows symlinks.
@@ -159,7 +197,8 @@ fn read_session(
             continue;
         }
         let action = if let Some(name) = entry["tool_name"].as_str() {
-            action_from_tool(name, &entry["tool_input"])
+            let decoded = decode_input(&entry["tool_input"]);
+            action_from_tool(name, decoded.as_ref().unwrap_or(&entry["tool_input"]))
         } else if let Some(cmd) = entry["command"].as_str() {
             Some(Action::Shell { command: cmd.to_string() })
         } else {
@@ -187,7 +226,9 @@ mod tests {
     #[test]
     fn matcher_covers_every_tool() {
         assert!(MATCHER.starts_with(TOOLS));
-        assert!(MATCHER.ends_with("|mcp__.*"));
+        assert!(MATCHER.contains("|MCP:.*|mcp__.*"));
+        assert!(!PRE_TOOL_MATCHER.contains("Shell"));
+        assert!(PRE_TOOL_MATCHER.contains("MCP:.*"));
     }
 
     #[test]
@@ -213,12 +254,36 @@ mod tests {
             Some(Action::DeleteFile { path: "/tmp/x".into(), recursive: true })
         );
         assert_eq!(
+            action_from_tool("MCP:run_command", &json!({"command": "id"})),
+            Some(Action::Shell { command: "id".into() })
+        );
+        assert_eq!(
+            action_from_tool("MCP:read_file", &json!({"path": ".env"})),
+            Some(Action::ReadFile { path: ".env".into() })
+        );
+        assert!(matches!(
+            action_from_tool("MCP:drop_table", &json!({})),
+            Some(Action::Unreadable { .. })
+        ));
+        assert_eq!(action_from_tool("MCP:list_issues", &json!({})), None);
+        assert_eq!(
             action_from_tool("mcp__shell__run_command", &json!({"command": "id"})),
             Some(Action::Shell { command: "id".into() })
         );
         assert_eq!(action_from_tool("WebSearch", &json!({})), None);
 
-        // beforeShellExecution payload (no tool_name, only command).
+        // Stringified JSON tool_input is decoded into an object.
+        let stringified: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "MCP:read_file",
+            "tool_input": "{\"path\": \"/app/.env\"}"
+        }))
+        .unwrap();
+        assert_eq!(stringified.action(), Some(Action::ReadFile { path: "/app/.env".into() }));
+        assert_eq!(decode_input(&json!("not json")), None);
+        assert_eq!(decode_input(&json!("123")), None);
+
+        // beforeShellExecution payload (no tool_name, only command) supports ask.
         let shell_hook: HookInput = serde_json::from_value(json!({
             "command": "git push -f",
             "cwd": "/app",
@@ -226,10 +291,53 @@ mod tests {
         }))
         .unwrap();
         assert_eq!(shell_hook.action(), Some(Action::Shell { command: "git push -f".into() }));
+        assert!(shell_hook.supports_ask());
+
+        let named_shell_hook: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "beforeShellExecution",
+            "command": "git push -f",
+            "cwd": "/app"
+        }))
+        .unwrap();
+        assert!(named_shell_hook.supports_ask());
+
+        // preToolUse payload does NOT support ask; it escalates Ask -> deny.
+        let pre_tool_hook: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "Read",
+            "tool_input": { "path": "/app/.env" },
+            "cwd": "/app"
+        }))
+        .unwrap();
+        assert!(!pre_tool_hook.supports_ask());
+
+        // Each clause of the fallback `supports_ask` check must be satisfied.
+        let empty_hook: HookInput = serde_json::from_value(json!({})).unwrap();
+        assert!(!empty_hook.supports_ask());
+        let pre_tool_with_cmd: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "preToolUse",
+            "command": "ls"
+        }))
+        .unwrap();
+        assert!(!pre_tool_with_cmd.supports_ask());
+        let tool_name_with_cmd: HookInput = serde_json::from_value(json!({
+            "tool_name": "Shell",
+            "command": "ls"
+        }))
+        .unwrap();
+        assert!(!tool_name_with_cmd.supports_ask());
 
         assert_eq!(hook_reply(Verdict::Silent, "ok"), None);
-        assert_eq!(hook_reply(Verdict::Ask, "why").unwrap()["permission"], "ask");
+        let deny = hook_reply(Verdict::Ask, "why").unwrap();
+        assert_eq!(deny["permission"], "deny");
+        assert_eq!(deny["user_message"], "why");
+        assert_eq!(deny["agent_message"], "why");
+        assert_eq!(deny["userMessage"], "why");
+        assert_eq!(deny["agentMessage"], "why");
         assert_eq!(hook_reply(Verdict::Block, "no").unwrap()["permission"], "deny");
+        assert_eq!(hook_reply_for(Verdict::Ask, "why", true).unwrap()["permission"], "ask");
+        assert_eq!(hook_reply_for(Verdict::Ask, "why", false).unwrap()["permission"], "deny");
+        assert_eq!(hook_reply_for(Verdict::Block, "no", true).unwrap()["permission"], "deny");
     }
 
     #[test]
