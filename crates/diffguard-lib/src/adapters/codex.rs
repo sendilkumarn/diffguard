@@ -141,6 +141,26 @@ fn extract_patch_actions(input: &Value) -> Vec<Action> {
     actions
 }
 
+/// Effective working directory for a Codex tool call. Codex's `shell`,
+/// `shell_command`, and `exec_command` tools can carry a per-call `workdir`
+/// (or `cwd`); relative values are resolved against the session `cwd`.
+pub fn command_cwd(input: &Value, session_cwd: &str) -> String {
+    let Some(dir) = input
+        .get("workdir")
+        .or_else(|| input.get("cwd"))
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+    else {
+        return session_cwd.to_string();
+    };
+    let p = Path::new(dir);
+    if p.is_absolute() || session_cwd.is_empty() {
+        dir.to_string()
+    } else {
+        Path::new(session_cwd).join(p).to_string_lossy().into_owned()
+    }
+}
+
 /// What Codex CLI sends a PreToolUse hook on stdin.
 #[derive(Debug, Deserialize)]
 pub struct HookInput {
@@ -289,12 +309,7 @@ fn read_session(
         if !id.is_empty() && !seen.insert((session.clone(), id)) {
             continue;
         }
-        let call_cwd = input
-            .get("workdir")
-            .or_else(|| input.get("cwd"))
-            .and_then(Value::as_str)
-            .filter(|s| !s.is_empty())
-            .map_or_else(|| cwd.clone(), str::to_string);
+        let call_cwd = command_cwd(&input, &cwd);
         let actions = actions_from_tool(&name, &input);
         if actions.is_empty() {
             ends.push(history.actions.len());
@@ -525,5 +540,15 @@ mod tests {
         let plain = read_history(&dir).unwrap();
         assert_eq!(plain.actions.len(), 3);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn command_cwd_resolves_absolute_relative_and_fallback_workdir() {
+        assert_eq!(command_cwd(&json!({"workdir": "/etc"}), "/proj"), "/etc");
+        assert_eq!(command_cwd(&json!({"workdir": "sub/dir"}), "/proj"), "/proj/sub/dir");
+        assert_eq!(command_cwd(&json!({"cwd": "/other"}), "/proj"), "/other");
+        assert_eq!(command_cwd(&json!({"workdir": ""}), "/proj"), "/proj");
+        assert_eq!(command_cwd(&json!({}), "/proj"), "/proj");
+        assert_eq!(command_cwd(&json!({"workdir": "sub"}), ""), "sub");
     }
 }

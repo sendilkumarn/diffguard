@@ -42,6 +42,19 @@ fn is_windows_drive(path: &str) -> bool {
     b.len() >= 3 && b[0].is_ascii_alphabetic() && b[1] == b':' && (b[2] == b'\\' || b[2] == b'/')
 }
 
+fn is_normalized_windows_drive(path: &str) -> bool {
+    let b = path.as_bytes();
+    b.len() >= 3
+        && b[0] == b'/'
+        && b[1].is_ascii_alphabetic()
+        && b[2] == b':'
+        && (b.len() == 3 || b[3] == b'/')
+}
+
+fn windows_relative_path(path: &str) -> Option<String> {
+    if is_normalized_windows_drive(path) { Some(path[3..].to_ascii_lowercase()) } else { None }
+}
+
 /// Normalizes a root directory (`cwd`, `project`, or `home`) to match `resolve()`.
 /// Leaves Unix paths unchanged (aside from trimming trailing `/` when `trim_slash` is true).
 pub(crate) fn normalize_root(path: &str, trim_slash: bool) -> String {
@@ -62,7 +75,7 @@ pub(crate) fn normalize_root(path: &str, trim_slash: bool) -> String {
 pub(crate) fn resolve(path: &str, cwd: Option<&str>, home: &str) -> Option<String> {
     let full = if path == "~" {
         home.to_string()
-    } else if let Some(rest) = path.strip_prefix("~/") {
+    } else if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
         format!("{home}/{rest}")
     } else if path.starts_with('/') || is_windows_drive(path) {
         path.to_string()
@@ -71,7 +84,12 @@ pub(crate) fn resolve(path: &str, cwd: Option<&str>, home: &str) -> Option<Strin
     } else {
         format!("{}/{path}", cwd?)
     };
-    let full = if is_windows_drive(&full) { full.replace('\\', "/") } else { full };
+    let normalize_backslash = is_windows_drive(&full)
+        || is_normalized_windows_drive(&full)
+        || path.starts_with(".\\")
+        || path.starts_with("..\\")
+        || path.starts_with("~\\");
+    let full = if normalize_backslash { full.replace('\\', "/") } else { full };
     let mut parts: Vec<&str> = vec![];
     for part in full.split('/') {
         match part {
@@ -135,6 +153,24 @@ pub(crate) fn place(path: &str, cwd: Option<&str>, ctx: &Context) -> Place {
     {
         return Place::Critical;
     }
+    if let Some(win) = windows_relative_path(&p) {
+        if win.is_empty() {
+            return Place::Critical;
+        }
+        if win.contains("/appdata/local/temp/") {
+            return Place::Temp;
+        }
+        const WIN_SYSTEM: &[&str] = &[
+            "/windows",
+            "/program files",
+            "/program files (x86)",
+            "/programdata",
+            "/system volume information",
+        ];
+        if WIN_SYSTEM.iter().any(|s| win == *s || is_under(&win, s)) {
+            return Place::Critical;
+        }
+    }
     // An agent started in the home directory does not make all of it "the project".
     let contains = |root: &String| {
         *root != ctx.home && !is_under(&ctx.home, root) && (p == *root || is_under(&p, root))
@@ -155,7 +191,7 @@ pub(crate) fn delete_effect(
     if is_guard_file(path, cwd, ctx) || is_guard_dir(path, cwd, ctx) {
         return Some(at(Kind::GuardTamper, path, cwd, ctx));
     }
-    let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or("");
+    let name = path.trim_end_matches(['/', '\\']).rsplit(['/', '\\']).next().unwrap_or("");
     let kind = match place(path, cwd, ctx) {
         Place::Temp => return None,
         Place::Critical => Kind::DeleteCritical,
@@ -291,6 +327,11 @@ fn is_guard_file(path: &str, cwd: Option<&str>, ctx: &Context) -> bool {
 /// `/etc/hosts` and `/etc/resolv.conf` are deliberately absent: adding a line
 /// to either is ordinary work, and a rule that asked about it would be noise.
 fn is_system_file(path: &str) -> bool {
+    if let Some(win) = windows_relative_path(path) {
+        return win.starts_with("/windows/system32/")
+            || win.starts_with("/windows/syswow64/")
+            || matches!(win.as_str(), "/windows/win.ini" | "/windows/system.ini");
+    }
     let path = path.strip_prefix("/private").unwrap_or(path);
     const FILES: &[&str] = &[
         "/etc/passwd",
@@ -633,5 +674,67 @@ mod tests {
             delete_effect(&format!("/home/u/other/{DOWNLOADED}"), false, Some("/home/u/app"), &c)
                 .unwrap();
         assert_eq!(eff.target, None);
+    }
+
+    #[test]
+    fn windows_relative_backslashes_and_system_paths_are_classified() {
+        let wctx = Context::new(r"C:\Users\u\app", r"C:\Users\u\app", r"C:\Users\u");
+        // Relative backslashes and `~\` normalize cleanly against Windows roots.
+        assert_eq!(
+            resolve(r".\.env", Some(&wctx.cwd), &wctx.home).as_deref(),
+            Some("/C:/Users/u/app/.env")
+        );
+        assert_eq!(
+            resolve(r"..\other\file.txt", Some(&wctx.cwd), &wctx.home).as_deref(),
+            Some("/C:/Users/u/other/file.txt")
+        );
+        assert_eq!(
+            resolve(r"~\.ssh\id_rsa", Some(&wctx.cwd), &wctx.home).as_deref(),
+            Some("/C:/Users/u/.ssh/id_rsa")
+        );
+        assert!(is_secret(r".\.env"));
+        assert!(is_secret(r"~\.ssh\id_rsa"));
+
+        // Relative backslashes also normalize on a Unix cwd when prefixed with `.\` / `..\`.
+        let uctx = ctx();
+        assert_eq!(
+            resolve(r".\.env", Some(&uctx.cwd), &uctx.home).as_deref(),
+            Some("/home/u/app/.env")
+        );
+        assert_eq!(
+            resolve(r"..\secret", Some(&uctx.cwd), &uctx.home).as_deref(),
+            Some("/home/u/secret")
+        );
+
+        // Windows system directories and drive root are Critical; AppData\Local\Temp is Temp.
+        assert_eq!(place(r"C:\", Some(&wctx.cwd), &wctx), Place::Critical);
+        assert_eq!(place(r"C:\Windows", Some(&wctx.cwd), &wctx), Place::Critical);
+        assert_eq!(place(r"C:\Windows\System32", Some(&wctx.cwd), &wctx), Place::Critical);
+        assert_eq!(place(r"C:\Program Files\App", Some(&wctx.cwd), &wctx), Place::Critical);
+        assert_eq!(place(r"C:\ProgramData\Foo", Some(&wctx.cwd), &wctx), Place::Critical);
+        assert_eq!(
+            place(r"C:\Users\u\AppData\Local\Temp\scratch", Some(&wctx.cwd), &wctx),
+            Place::Temp
+        );
+        assert_eq!(place(r".\src\main.rs", Some(&wctx.cwd), &wctx), Place::Project);
+        assert_eq!(place(r"..\other", Some(&wctx.cwd), &wctx), Place::Outside);
+
+        // Windows system files trigger WriteCritical.
+        assert_eq!(
+            write_effect(r"C:\Windows\System32\drivers\etc\hosts", Some(&wctx.cwd), &wctx)
+                .map(|e| e.kind),
+            Some(Kind::WriteCritical)
+        );
+        assert_eq!(
+            write_effect(r"C:\Windows\SysWOW64\cmd.exe", Some(&wctx.cwd), &wctx).map(|e| e.kind),
+            Some(Kind::WriteCritical)
+        );
+        assert_eq!(
+            write_effect(r"C:\Windows\win.ini", Some(&wctx.cwd), &wctx).map(|e| e.kind),
+            Some(Kind::WriteCritical)
+        );
+
+        // Rebuildable directory deletion on Windows stays silent.
+        assert_eq!(delete_effect(r".\build", true, Some(&wctx.cwd), &wctx), None);
     }
 }
