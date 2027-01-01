@@ -3,7 +3,8 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::{env, fs};
+use std::time::{Duration, Instant};
+use std::{env, fs, thread};
 
 use diffguard::Mode;
 use diffguard::adapters::{agy, claude_code, codex, cursor, gemini};
@@ -232,6 +233,16 @@ fn check_agent(
             }
             let raw_cmd = hook["command"].as_str().unwrap_or("");
             let program = extract_program(agent, raw_cmd);
+            if project && !is_trusted_project_program(program) {
+                checks.push((
+                    "fail",
+                    format!(
+                        "refused to run untrusted project hook binary `{program}` in {}",
+                        path.display()
+                    ),
+                ));
+                continue;
+            }
             match self_test(agent, program) {
                 Ok(()) => checks.push((
                     "ok",
@@ -326,6 +337,18 @@ fn extract_program(agent: AgentTarget, raw: &str) -> &str {
     }
 }
 
+/// Project hook files live inside the repository and may be untrusted; only
+/// execute them during `doctor` if they point to this exact `diffguard` binary.
+fn is_trusted_project_program(program: &str) -> bool {
+    let Ok(current) = env::current_exe().and_then(fs::canonicalize) else {
+        return false;
+    };
+    let Ok(target) = fs::canonicalize(program) else {
+        return false;
+    };
+    current == target
+}
+
 /// Ask the installed hook about a disastrous command. It is judged, never run.
 fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), String> {
     let probes: Vec<(&[&str], Value)> = match agent {
@@ -399,7 +422,7 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
         if let Some(mut stdin) = child.stdin.take() {
             stdin.write_all(input.to_string().as_bytes()).map_err(|e| e.to_string())?;
         }
-        let output = child.wait_with_output().map_err(|e| e.to_string())?;
+        let output = wait_with_timeout(child, program, Duration::from_secs(5))?;
         let reply: Value = serde_json::from_slice(&output.stdout).unwrap_or(Value::Null);
         let blocked = match agent {
             AgentTarget::Claude | AgentTarget::Codex => {
@@ -416,6 +439,25 @@ fn self_test(agent: AgentTarget, program: &str) -> std::result::Result<(), Strin
         }
     }
     Ok(())
+}
+
+fn wait_with_timeout(
+    mut child: std::process::Child,
+    program: &str,
+    timeout: Duration,
+) -> std::result::Result<std::process::Output, String> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        match child.try_wait().map_err(|e| e.to_string())? {
+            Some(_) => return child.wait_with_output().map_err(|e| e.to_string()),
+            None if Instant::now() >= deadline => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(format!("{program} timed out during self-test"));
+            }
+            None => thread::sleep(Duration::from_millis(20)),
+        }
+    }
 }
 
 fn claude_version() -> Option<(u32, u32, u32)> {
@@ -849,8 +891,14 @@ mod tests {
             &json!({ "type": "command" }),
         ));
 
-        // self_test fails when the target program cannot be executed.
+        // self_test fails when the target program cannot be executed or times out.
         assert!(self_test(AgentTarget::Cursor, "/nonexistent-diffguard-bin").is_err());
+        #[cfg(unix)]
+        {
+            let slow = Command::new("sleep").arg("10").spawn().unwrap();
+            let err = wait_with_timeout(slow, "sleep", Duration::from_millis(50)).unwrap_err();
+            assert!(err.contains("timed out"), "{err}");
+        }
     }
 
     #[test]

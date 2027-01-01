@@ -362,17 +362,49 @@ fn rules_path(home: &str) -> PathBuf {
 /// The user's rules, tightened by the project's `.diffguard.toml` if given.
 fn load_rules(home: &str, project: Option<&str>) -> Result<Rules> {
     let path = rules_path(home);
-    let mut rules = match read_if_exists(&path)? {
+    let mut rules = match read_policy_file(&path)? {
         Some(text) => Rules::parse(&text, home).map_err(|e| format!("{}: {e}", path.display()))?,
         None => Rules::default(),
     };
     if let Some(project) = project {
         let path = Path::new(project).join(".diffguard.toml");
-        if let Some(text) = read_if_exists(&path)? {
+        if let Some(text) = read_policy_file(&path)? {
             rules.tighten(&text).map_err(|e| format!("{}: {e}", path.display()))?;
         }
     }
     Ok(rules)
+}
+
+/// Read a policy file if it genuinely does not exist (`Ok(None)`).
+/// Refuses dangling symlinks and non-regular files (such as FIFOs or directories)
+/// before opening, so a hostile `.diffguard.toml` cannot hang or silently bypass policy.
+fn read_policy_file(path: &Path) -> Result<Option<String>> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display()).into()),
+    }
+    let meta = fs::metadata(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(format!("{}: policy path must be a regular file", path.display()).into());
+    }
+    fs::read_to_string(path).map(Some).map_err(|e| format!("{}: {e}", path.display()).into())
+}
+
+/// Walk up from `cwd` to find the nearest project root carrying `.diffguard.toml` or `.git`.
+fn find_project_root(cwd: &str) -> String {
+    let start = Path::new(cwd);
+    if !start.is_absolute() {
+        return cwd.to_string();
+    }
+    for ancestor in start.ancestors() {
+        if fs::symlink_metadata(ancestor.join(".diffguard.toml")).is_ok()
+            || fs::symlink_metadata(ancestor.join(".git")).is_ok()
+        {
+            return ancestor.to_string_lossy().into_owned();
+        }
+    }
+    cwd.to_string()
 }
 
 fn read_if_exists(path: &Path) -> Result<Option<String>> {
@@ -563,8 +595,24 @@ mod tests {
         // Missing files yield default rules and None.
         assert_eq!(load_rules(home, Some(proj.to_str().unwrap())).unwrap().mode(), Mode::Balanced);
         assert!(read_if_exists(&tmp.path().join("missing")).unwrap().is_none());
-        // Reading a directory returns an error.
+        assert!(read_policy_file(&tmp.path().join("missing")).unwrap().is_none());
+        // Reading a directory or traversing through a regular file returns an error.
         assert!(read_if_exists(&proj).is_err());
+        assert!(read_policy_file(&proj).is_err());
+        let plain_file = proj.join("not-a-dir");
+        fs::write(&plain_file, "x").unwrap();
+        assert!(read_policy_file(&plain_file.join(".diffguard.toml")).is_err());
+
+        // find_project_root walks up to .diffguard.toml or .git.
+        let sub = proj.join("a/b");
+        fs::create_dir_all(&sub).unwrap();
+        assert_eq!(find_project_root(sub.to_str().unwrap()), sub.to_str().unwrap());
+        assert_eq!(find_project_root("relative/path"), "relative/path");
+        fs::write(proj.join(".diffguard.toml"), "mode = \"strict\"\n").unwrap();
+        assert_eq!(find_project_root(sub.to_str().unwrap()), proj.to_str().unwrap());
+        fs::remove_file(proj.join(".diffguard.toml")).unwrap();
+        fs::create_dir_all(proj.join(".git")).unwrap();
+        assert_eq!(find_project_root(sub.to_str().unwrap()), proj.to_str().unwrap());
 
         // User rules + project tightening.
         let user_rules = rules_path(home);
