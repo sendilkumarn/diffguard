@@ -81,6 +81,17 @@ pub enum FailOn {
     Block,
 }
 
+/// Output format for `diffguard scan`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum ScanFormat {
+    /// Human-readable summary (default)
+    Text,
+    /// Single JSON report (equivalent to `--json`)
+    Json,
+    /// SARIF 2.1.0 report for code-scanning tools
+    Sarif,
+}
+
 #[derive(Parser)]
 #[command(name = "diffguard", version, about = "Catches common dangerous actions by coding agents")]
 struct Cli {
@@ -105,8 +116,11 @@ enum Command {
         #[arg(long, conflicts_with_all = ["compare", "mode"])]
         privacy: bool,
         /// Emit a single JSON report
-        #[arg(long)]
+        #[arg(long, conflicts_with = "format")]
         json: bool,
+        /// Output format (text, json, or sarif)
+        #[arg(long, value_enum, conflicts_with = "json")]
+        format: Option<ScanFormat>,
         /// Where the sessions are [default depends on --agent]
         #[arg(long)]
         path: Option<PathBuf>,
@@ -250,9 +264,18 @@ pub fn run() -> ExitCode {
     let result = match Cli::parse().command {
         // Has its own error handling, because for it an error must block.
         Command::Check { agent } => return check::run(agent),
-        Command::Scan { agent, mode, path, examples, compare, privacy, json, fail_on } => {
-            let opts =
-                scan::ScanOptions { agent, mode, path, examples, compare, privacy, json, fail_on };
+        Command::Scan { agent, mode, path, examples, compare, privacy, json, format, fail_on } => {
+            let format = format.unwrap_or(if json { ScanFormat::Json } else { ScanFormat::Text });
+            let opts = scan::ScanOptions {
+                agent,
+                mode,
+                path,
+                examples,
+                compare,
+                privacy,
+                format,
+                fail_on,
+            };
             match scan::run(opts) {
                 Ok(true) => Ok(()),
                 Ok(false) => return ExitCode::FAILURE,
@@ -442,6 +465,10 @@ mod tests {
             .unwrap()
             .command,
             Command::Scan { agent: AgentScope::All, json: true, fail_on: Some(FailOn::Block), .. }
+        ));
+        assert!(matches!(
+            Cli::try_parse_from(["diffguard", "scan", "--format", "sarif"]).unwrap().command,
+            Command::Scan { format: Some(ScanFormat::Sarif), json: false, .. }
         ));
         assert!(matches!(
             Cli::try_parse_from(["diffguard", "validate", ".diffguard.toml", "--json"])

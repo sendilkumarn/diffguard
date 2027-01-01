@@ -3,6 +3,7 @@
 ## Unreleased
 
 ### Added
+- **SARIF export & CI mutation gate**: `diffguard scan --format sarif` exports findings as SARIF 2.1.0 for code-scanning tools; added `.github/workflows/mutants.yml` to run `cargo-mutants --in-diff` on pull requests.
 - **`diffguard allow` CLI**: adds and validates `[[allow]]` entries (`--rule`, `--path`, `--command`) and `trust` entries (`--trust`) in your user `rules.toml`, with `--dry-run` and `--preview` (`scan --compare` impact preview).
 - **Machine-readable `explain` and file action flags**: `diffguard explain` now supports `--json` output and `--read`, `--write`, and `--delete` flags for testing file-operation verdicts without a shell command.
 - **CI policy checks**: `diffguard validate [FILE] [--project] [--json]` validates user rules and `.diffguard.toml` project policies; `diffguard scan --fail-on ask|block` exits non-zero when findings meet or exceed the threshold.

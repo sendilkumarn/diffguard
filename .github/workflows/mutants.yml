@@ -1,0 +1,50 @@
+name: Mutants
+
+on:
+  pull_request:
+    paths:
+      - "crates/**/src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
+      - ".github/workflows/mutants.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - name: Install cargo-mutants
+        run: cargo install --locked cargo-mutants
+      - name: Compute PR diff for Rust sources
+        id: diff
+        run: |
+          set -euo pipefail
+          BASE_REF="${{ github.base_ref || 'main' }}"
+          git fetch origin "$BASE_REF" --depth=1
+          git diff "origin/${BASE_REF}...HEAD" -- 'crates/**/src/*.rs' > pr.diff
+          if [ -s pr.diff ]; then
+            echo "has_diff=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_diff=false" >> "$GITHUB_OUTPUT"
+          fi
+      - name: Run cargo-mutants on changed lines
+        if: steps.diff.outputs.has_diff == 'true'
+        run: cargo mutants --in-diff pr.diff --no-times --timeout 60
+      - name: Upload mutation results on failure
+        if: failure() && steps.diff.outputs.has_diff == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: mutants-out
+          path: mutants.out/
+          if-no-files-found: ignore
