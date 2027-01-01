@@ -402,8 +402,10 @@ mod tests {
             a,
             Action::PowerShell { command } if command.contains("real.txt")
         )));
-        // Plain command without symlinks is not rewritten.
-        assert_eq!(rewrite_shell_symlinks("echo hello world", cwd), None);
+        // Plain command inside a symlinked cwd must not rewrite command words, flags, or empty redirections.
+        let link_cwd = link_dir.to_str().unwrap();
+        std::fs::write(real_dir.join("cmd"), "x").unwrap();
+        assert_eq!(rewrite_shell_symlinks("cmd -rf > hello", link_cwd), None);
         assert_eq!(split_redir_prefix("2>>out.log"), ("2>>", "out.log"));
         assert_eq!(split_redir_prefix("plain"), ("", "plain"));
     }

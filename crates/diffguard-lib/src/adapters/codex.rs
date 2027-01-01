@@ -153,12 +153,7 @@ pub fn command_cwd(input: &Value, session_cwd: &str) -> String {
     else {
         return session_cwd.to_string();
     };
-    let p = Path::new(dir);
-    if p.is_absolute() || session_cwd.is_empty() {
-        dir.to_string()
-    } else {
-        Path::new(session_cwd).join(p).to_string_lossy().into_owned()
-    }
+    Path::new(session_cwd).join(dir).to_string_lossy().into_owned()
 }
 
 /// What Codex CLI sends a PreToolUse hook on stdin.

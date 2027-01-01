@@ -736,5 +736,7 @@ mod tests {
 
         // Rebuildable directory deletion on Windows stays silent.
         assert_eq!(delete_effect(r".\build", true, Some(&wctx.cwd), &wctx), None);
+        assert!(!is_normalized_windows_drive("/C:foo"));
+        assert!(is_normalized_windows_drive("/C:"));
     }
 }
