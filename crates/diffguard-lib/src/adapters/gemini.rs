@@ -177,7 +177,10 @@ fn read_session(
             }
         }
         let date: String = entry["timestamp"].as_str().unwrap_or("").chars().take(10).collect();
-        if let Some(calls) = entry["toolCalls"].as_array() {
+        if let Some(calls) = entry["toolCalls"]
+            .as_array()
+            .or_else(|| entry.pointer("/$set/toolCalls").and_then(Value::as_array))
+        {
             for call in calls {
                 record_call(call, &current_cwd, &project, &date, &session, history, seen, ends);
             }
@@ -264,6 +267,11 @@ mod tests {
             action_from_tool("mcp_my_fs_read_file", &json!({"path": ".env"})),
             Some(Action::ReadFile { path: ".env".into() })
         );
+        assert!(matches!(
+            action_from_tool("mcp_db_drop_table", &json!({})),
+            Some(Action::Unreadable { .. })
+        ));
+        assert_eq!(action_from_tool("mcp_github_list_issues", &json!({})), None);
         assert_eq!(
             action_from_tool("mcp__shell__run_command", &json!({"command": "id"})),
             Some(Action::Shell { command: "id".into() })
@@ -300,8 +308,9 @@ mod tests {
             dir.join("events.jsonl"),
             concat!(
                 "bad\n",
-                "{\"sessionId\":\"g2\",\"cwd\":\"/app\",\"startTime\":\"2026-06-02T10:00:00Z\"}\n",
+                "{\"type\":\"session_metadata\",\"sessionId\":\"g2\",\"cwd\":\"/app\",\"startTime\":\"2026-06-02T10:00:00Z\"}\n",
                 "{\"type\":\"gemini\",\"timestamp\":\"2026-06-02T10:00:01Z\",\"toolCalls\":[{\"id\":\"tc1\",\"name\":\"mcp_fs_read_file\",\"args\":{\"path\":\".env\"}},{\"id\":\"tc1\",\"name\":\"mcp_fs_read_file\",\"args\":{\"path\":\".env\"}}]}\n",
+                "{\"$set\":{\"toolCalls\":[{\"id\":\"tc2\",\"name\":\"run_shell_command\",\"args\":{\"command\":\"rm -rf /\"}}]}}\n",
                 "{\"cwd\":\"/app\",\"timestamp\":\"2026-06-02\",\"session_id\":\"g3\",\"tool_name\":\"read_file\",\"tool_input\":{\"path\":\".env\"}}\n"
             ),
         )
@@ -310,16 +319,18 @@ mod tests {
         let (history, _) = read_history_segments(&dir).unwrap();
         assert_eq!(history.files, 2);
         assert_eq!(history.unreadable_lines, 1);
-        assert_eq!(history.actions.len(), 3);
+        assert_eq!(history.actions.len(), 4);
         // `events.jsonl` sorts before `session.json`.
         assert_eq!(history.actions[0].session, "g2");
         assert_eq!(history.actions[0].cwd, "/app");
         assert_eq!(history.actions[0].action, Action::ReadFile { path: ".env".into() });
-        assert_eq!(history.actions[1].session, "g3");
-        assert_eq!(history.actions[2].session, "g1");
+        assert_eq!(history.actions[1].session, "g2");
+        assert_eq!(history.actions[1].action, Action::Shell { command: "rm -rf /".into() });
+        assert_eq!(history.actions[2].session, "g3");
+        assert_eq!(history.actions[3].session, "g1");
 
         let plain = read_history(&dir).unwrap();
-        assert_eq!(plain.actions.len(), 3);
+        assert_eq!(plain.actions.len(), 4);
         let _ = fs::remove_dir_all(&dir);
     }
 }

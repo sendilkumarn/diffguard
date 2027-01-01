@@ -75,7 +75,8 @@ pub struct HookInput {
 impl HookInput {
     pub fn action(&self) -> Option<Action> {
         if !self.tool_name.is_empty() {
-            return action_from_tool(&self.tool_name, &self.tool_input);
+            let decoded = decode_input(&self.tool_input);
+            return action_from_tool(&self.tool_name, decoded.as_ref().unwrap_or(&self.tool_input));
         }
         self.command.clone().map(|command| Action::Shell { command })
     }
@@ -114,9 +115,16 @@ pub fn hook_reply_for(verdict: Verdict, reason: &str, supports_ask: bool) -> Opt
     };
     Some(json!({
         "permission": permission,
+        "user_message": reason,
+        "agent_message": reason,
         "userMessage": reason,
         "agentMessage": reason,
     }))
+}
+
+fn decode_input(raw: &Value) -> Option<Value> {
+    let text = raw.as_str()?;
+    serde_json::from_str::<Value>(text).ok().filter(Value::is_object)
 }
 
 /// Read every Cursor transcript under `root`. Only reads; never follows symlinks.
@@ -189,7 +197,8 @@ fn read_session(
             continue;
         }
         let action = if let Some(name) = entry["tool_name"].as_str() {
-            action_from_tool(name, &entry["tool_input"])
+            let decoded = decode_input(&entry["tool_input"]);
+            action_from_tool(name, decoded.as_ref().unwrap_or(&entry["tool_input"]))
         } else if let Some(cmd) = entry["command"].as_str() {
             Some(Action::Shell { command: cmd.to_string() })
         } else {
@@ -252,11 +261,27 @@ mod tests {
             action_from_tool("MCP:read_file", &json!({"path": ".env"})),
             Some(Action::ReadFile { path: ".env".into() })
         );
+        assert!(matches!(
+            action_from_tool("MCP:drop_table", &json!({})),
+            Some(Action::Unreadable { .. })
+        ));
+        assert_eq!(action_from_tool("MCP:list_issues", &json!({})), None);
         assert_eq!(
             action_from_tool("mcp__shell__run_command", &json!({"command": "id"})),
             Some(Action::Shell { command: "id".into() })
         );
         assert_eq!(action_from_tool("WebSearch", &json!({})), None);
+
+        // Stringified JSON tool_input is decoded into an object.
+        let stringified: HookInput = serde_json::from_value(json!({
+            "hook_event_name": "preToolUse",
+            "tool_name": "MCP:read_file",
+            "tool_input": "{\"path\": \"/app/.env\"}"
+        }))
+        .unwrap();
+        assert_eq!(stringified.action(), Some(Action::ReadFile { path: "/app/.env".into() }));
+        assert_eq!(decode_input(&json!("not json")), None);
+        assert_eq!(decode_input(&json!("123")), None);
 
         // beforeShellExecution payload (no tool_name, only command) supports ask.
         let shell_hook: HookInput = serde_json::from_value(json!({
@@ -303,7 +328,12 @@ mod tests {
         assert!(!tool_name_with_cmd.supports_ask());
 
         assert_eq!(hook_reply(Verdict::Silent, "ok"), None);
-        assert_eq!(hook_reply(Verdict::Ask, "why").unwrap()["permission"], "deny");
+        let deny = hook_reply(Verdict::Ask, "why").unwrap();
+        assert_eq!(deny["permission"], "deny");
+        assert_eq!(deny["user_message"], "why");
+        assert_eq!(deny["agent_message"], "why");
+        assert_eq!(deny["userMessage"], "why");
+        assert_eq!(deny["agentMessage"], "why");
         assert_eq!(hook_reply(Verdict::Block, "no").unwrap()["permission"], "deny");
         assert_eq!(hook_reply_for(Verdict::Ask, "why", true).unwrap()["permission"], "ask");
         assert_eq!(hook_reply_for(Verdict::Ask, "why", false).unwrap()["permission"], "deny");
